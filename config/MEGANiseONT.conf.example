@@ -1,0 +1,70 @@
+# MEGANiseONT configuration - copy to MEGANiseONT.conf (or ~/.config/MEGANiseONT/MEGANiseONT.conf) and edit.
+# This is a plain shell file: KEY=value, no spaces around "=". install.sh writes
+# config/MEGANiseONT.conf for you with the paths it found. Any setting can also be overridden
+# per run:  MEGANiseONT cleanreads ... --set MIN_LEN=500      (precedence: built-in default < config < command line)
+
+# ---------------------------------------------------------------- tool locations
+# install.sh fills this in with the path of every program it installed or that you pointed it to. You can also set any of
+# them by hand: an executable named here is used instead of the same program found in PATH.
+#ENV_BIN=/opt/MEGANiseONT/tools/env/bin                  # conda env: python (+ the conda tools)
+#DORADO_BIN=/opt/MEGANiseONT/tools/dorado-2.1.1-linux-x64/bin/dorado
+#POD5_BIN=/opt/MEGANiseONT/tools/env/bin/pod5
+#SAMTOOLS_BIN=/opt/MEGANiseONT/tools/env/bin/samtools
+#NANOFILT_BIN=/opt/MEGANiseONT/tools/env/bin/NanoFilt
+#PORECHOP_BIN=/opt/MEGANiseONT/tools/Porechop-0.2.4/bin/porechop   # built by install.sh (not from conda)
+#BLASTN_BIN=/opt/ncbi-blast/bin/blastn
+#BLASTDBCMD_BIN=/opt/ncbi-blast/bin/blastdbcmd
+#UPDATE_BLASTDB_BIN=/opt/ncbi-blast/bin/update_blastdb.pl
+#MEGAN_DIR=/opt/MEGANiseONT/tools/megan                  # contains tools/blast2rma, tools/rma2info
+
+# ---------------------------------------------------------------- general
+#THREADS=32                       # default: all available cores
+
+# ---------------------------------------------------------------- basecalling
+#KIT_NAME=SQK-NBD114-24           # sequencing / barcoding kit of the run (or --kit on the command line)
+#MULTIPLEXED=auto                 # auto = look the kit up (unknown kit -> MEGANiseONT asks); yes | no to force
+DORADO_MODEL=sup                  # 'sup' = automatically chosen super-accuracy model (needs internet the
+                                  # first time, or: dorado download --model sup)
+#DORADO_EXTRA=""                  # extra options for dorado basecaller / duplex
+#DORADO_DUPLEX_EXTRA=""           # extra options for dorado duplex only, e.g. "--device cuda:0"
+#DORADO_DUPLEX_RETRY_EXTRA="--batchsize 64"   # after a crash (segmentation fault ...) dorado duplex is run once more with these added; "" = no retry
+#DORADO_DEMUX_EXTRA=""            # extra options for dorado demux
+POD5_INCLUDE_FAIL_SKIP=0          # 1 = in a nested pod5 input, also analyse folders named *_fail / *_skip (MinKNOW)
+INCLUDE_UNCLASSIFIED=0            # 1 = also run duplex on the reads dorado could not assign to a barcode
+KEEP_INTERMEDIATE=0               # 1 = keep simplex calls, demux BAMs and pod5 subsets (large)
+
+# ---------------------------------------------------------------- cleanreads
+USE_PORECHOP=1                    # 0 = skip the porechop adapter-cleanup step
+MIN_Q=20                          # minimum mean read quality
+MIN_LEN=1000                      # minimum read length
+MIN_GC=0.01                       # minimum GC fraction
+MAX_GC=0.99                       # maximum GC fraction
+#CLEAN_POOL=1                     # loose files of the input folder are ONE sample instead of one sample per file
+
+# ---------------------------------------------------------------- meganise: which reads are used
+# Default: a RANDOM 10 % of the reads (FASTA or FASTQ). Choose ONE of the lines below to change it (or the command-line
+# options --random-percent / --longest-percent / --best-q-percent / --all-reads). Setting LONGEST_PERCENT or
+# BEST_Q_PERCENT switches the random default off by itself.
+#RANDOM_PERCENT=10                # random X % of the reads; 100 = all reads
+#LONGEST_PERCENT=20               # longest X % of the reads
+#BEST_Q_PERCENT=20                # best X % by mean read quality (FASTQ input only; after cleanreads the FASTQ is used automatically)
+#SUBSET_SEED=1                    # seed of the random subset (default 1)
+
+# ---------------------------------------------------------------- meganise: blastn
+#BLAST_DB=/path/to/blastdb/nt     # local database prefix (e.g. .../nt  -> nt.00.nin ...); or --blast-db
+BLAST_THREADS=4                   # blastn threads; or --blast-threads
+BLAST_MAX_TARGET_SEQS=10
+BLAST_EVALUE=10e-30
+#BLAST_EXTRA=""
+
+# ---------------------------------------------------------------- meganise: blast2rma / rma2info
+# No MEGAN mapping db is needed: meganise reads the TaxIDs of the BLAST hits from BLAST_DB (see above)
+# and writes them to <03_meganise folder>/acc2taxid.tsv  (Accession<TAB>TaxID, no header)
+MEGAN_TAXA_OPTION=-s2t            # blast2rma option that receives acc2taxid.tsv (-a2t = accession-to-taxonomy file)
+MEGAN_BLAST_MODE=BlastN           # BlastN for NT searches
+MEGAN_READS=long                  # long | short   (long = default: long-read LCA)
+MEGAN_ASSIGN=readCount            # readCount = NUMBER OF READS per taxon (default) | alignedBases = number of nucleotides
+MEGAN_SUMMARY=1                   # 1 = write <sample>.summary.txt next to each .rma6:  rma2info -i <sample>.rma6 $MEGAN_SUMMARY_ARGS > <sample>.summary.txt
+MEGAN_SUMMARY_ARGS="-m -c2c Taxonomy -n true -s"
+MEGAN_READ_LEVEL=0                # 1 = also verify every single read name inside the .rma6 (slower)
+#MEGAN_IMPORT_ARGS="-ms 50 -me 0.01 -top 10"   # extra blast2rma options
