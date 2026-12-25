@@ -2,7 +2,7 @@
 
 **MEGANiseONT** turns nanopore **pod5 → duplex reads → clean reads → BLAST → MEGAN `.rma6`** in three modules. Each module runs on its own; two ready-made pipelines chain them. A pod5 folder with **nested folders** is fine: every folder that holds `.pod5` files is analysed separately, and the output keeps the folder paths for traceability.
 
-Repository: <https://github.com/ONT-sequence-analyses/MEGANiseONT> · Version 2.0.1
+Repository: <https://github.com/ONT-sequence-analyses/MEGANiseONT> · Version 1.0.0
 
 ```bash
 git clone https://github.com/ONT-sequence-analyses/MEGANiseONT.git && cd MEGANiseONT
