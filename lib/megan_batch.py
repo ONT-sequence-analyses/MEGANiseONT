@@ -116,8 +116,8 @@ def read_xml_queries(path):
 # MEGAN side (blast2rma / rma2info from MEGAN Community Edition's tools folder)
 # --------------------------------------------------------------------------
 # Settings per read type. Long reads use MEGAN's long-read mode and long-read LCA (blast2rma:
-# -lg, -alg longReads). Both presets count NUMBER OF READS per taxon (-ram readCount); with
-# --assign alignedBases the long-read preset counts aligned nucleotides instead.
+# -lg, -alg longReads). Both presets count the NUMBER OF READS per taxon (-ram readCount); with
+# --assign alignedBases the aligned nucleotides are counted instead.
 READ_PRESETS = {
     "short": ["-alg", "naive", "-ram", "readCount"],
     "long": ["-lg", "-alg", "longReads", "-ram", "readCount"],

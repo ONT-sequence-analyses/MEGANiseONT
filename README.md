@@ -1,15 +1,41 @@
 # MEGANiseONT
 
-**MEGANiseONT** turns nanopore **pod5 → duplex reads → clean reads → BLAST → MEGAN `.rma6`** in three modules. Each module runs on its own; two ready-made pipelines chain them. A pod5 folder with **nested folders** is fine: every folder that holds `.pod5` files is analysed separately, and the output keeps the folder paths for traceability.
+Nanopore **pod5 → duplex reads → clean reads → BLAST + MEGAN (reads per taxon)** — three modules (`basecalling`, `cleanreads`, `MEGANise`). Each module runs on its own, or all three are chained in one command. Nested input folders are analysed folder by folder; a read-statistics table and an HTML report are written for every run.
 
-Repository: <https://github.com/ONT-sequence-analyses/MEGANiseONT> · Version 1.0.0
+Repository: <https://github.com/ONT-sequence-analyses/MEGANiseONT> · **Version 1.0.2**
 
 ```bash
 git clone https://github.com/ONT-sequence-analyses/MEGANiseONT.git && cd MEGANiseONT
 ./install.sh --install-miniforge --link-bin ~/.local/bin          # installs every program listed below
-MEGANiseONT all -i /path/to/pod5 -o /path/to/results --kit SQK-NBD114-24 --blast-db /path/to/nt
+MEGANiseONT basecalling-cleanreads-MEGANise -i /path/to/pod5 -o /path/to/results --kit SQK-NBD114-24 --blast-db /db/nt
 ./uninstall.sh                                                    # removes it all again
 ```
+
+## Help
+```bash
+MEGANiseONT --help                              # the whole program: modules, workflows, options every part understands
+MEGANiseONT basecalling --help                  # one module: only the options of basecalling (+ the general ones)
+MEGANiseONT MEGANise --help                       # modules: basecalling | cleanreads | MEGANise
+MEGANiseONT basecalling-cleanreads-MEGANise --help  # a workflow: one section per module of the chain
+MEGANiseONT --help-all                          # every page, one after the other
+```
+`-h` works in place of `--help`; the aliases `--pod5`, `--bam`, `--fastq`, `--fasta` (for `-i`) and `--kit-name` (for `--kit`) are accepted but no longer listed on the pages; `MEGANiseONT check --help`, `report --help` and `workflows --help` describe the other commands.
+
+**Manual with tutorials:** [`docs/MEGANiseONT_Manual.md`](docs/MEGANiseONT_Manual.md) — step-by-step tutorials for every analysis, a reference of all settings, and the complete text of every help page.
+
+## Which package do you need? MEGANiseONT and its sister packages
+
+**MEGANiseONT is a stand-alone package for one analysis: it gives you a `.rma6` file per sample for MEGAN: the number of reads per taxon, from blastn hits and the long-read LCA.** It is the same pipeline as the ONTanalyzer workflow `basecalling-cleanreads-MEGANise` — same code, same options, same results — but it installs only the programs this analysis needs.
+
+**ONTanalyzer is the multi-purpose package.** It deals with several kinds of analyses of nanopore data: taxonomic classification of reads (BLAST → MEGAN), phylogenetic placement of individual reads, and assembly of the dataset, always with basecalling and cleaning of the reads at the base. If you need more than one of these, use ONTanalyzer; if you are interested in one specific analysis only, use the matching package. All packages are separate repositories in <https://github.com/ONT-sequence-analyses>:
+
+| package | = ONTanalyzer workflow | what it does | repository |
+|---|---|---|---|
+| **ONTanalyzer** | all of them | several kinds of analyses of nanopore data in one install (BLAST → MEGAN, assemblies, trees) | <https://github.com/ONT-sequence-analyses/ONTanalyzer> |
+| **MEGANiseONT** (this package) | `basecalling-cleanreads-MEGANise` | pod5 → clean reads → BLAST → MEGAN (`.rma6`, reads per taxon) | <https://github.com/ONT-sequence-analyses/MEGANiseONT> |
+| **GENOMiseONT** | `basecalling-cleanreads-GENOMise` | pod5 → clean reads → genome assembly + QUAST / gfastats / Inspector / BUSCO | <https://github.com/ONT-sequence-analyses/GENOMiseONT> |
+| **ONTrEase** | `basecalling-cleanreads-TrEase` | pod5 → clean reads → best BLAST hit per read → alignment → trees (placement of individual reads) | <https://github.com/ONT-sequence-analyses/ONTrEase> |
+| **ONT2cleanDuplex** | `basecalling-cleanreads` | pod5 → duplex reads → clean reads | <https://github.com/ONT-sequence-analyses/ONT2cleanDuplex> |
 
 ## Software needed (all of it is installed by `./install.sh`, or you point to your own copy)
 | program | needed by | `install.sh` installs it from | use your own copy |
@@ -19,126 +45,171 @@ MEGANiseONT all -i /path/to/pod5 -o /path/to/results --kit SQK-NBD114-24 --blast
 | **samtools** ≥ 1.17 | basecalling, cleanreads | conda; else built from source (`tools/samtools-…/`) | `--samtools-path FILE` · `SAMTOOLS_BIN` |
 | **Porechop** 0.2.4 — `porechop` | cleanreads | GitHub source, built → `tools/Porechop-…/` | `--porechop-path FILE` · `PORECHOP_BIN` |
 | **NanoFilt** | cleanreads | conda; else pip | `--nanofilt-path FILE` · `NANOFILT_BIN` |
-| **BLAST+** ≥ 2.14 — `blastn`, `blastdbcmd`, `update_blastdb.pl` | meganise | conda; else NCBI binaries (`tools/ncbi-blast-…/`) | `--blast-path FILE-or-DIR` · `BLASTN_BIN`, `BLASTDBCMD_BIN`, `UPDATE_BLASTDB_BIN` |
-| **MEGAN Community Edition** (6.25.10) — `blast2rma`, `rma2info` | meganise | MEGAN download site → `tools/megan/` | `--megan-dir DIR` · `MEGAN_DIR` |
-| **Python** ≥ 3.8 | helper scripts | conda env (`tools/env`) | any `python3` in PATH |
-| **perl** with threads | cleanreads read selection (`--best-q-percent` only) | not installed — comes with Linux | — |
-| **BLAST database** (e.g. NCBI NT) | meganise (BLAST and the TaxIDs for MEGAN) | only with `--with-nt DIR` (> 300 GB) | `--blast-db` · `BLAST_DB` |
+| **BLAST+** (2.16.0) — `blastn`, `blastdbcmd` | MEGANise | conda; else NCBI binaries (`tools/ncbi-blast-…/`) | `--blast-path FILE|DIR` · `BLASTN_BIN`, `BLASTDBCMD_BIN` |
+| **MEGAN** Community Edition (6.25.10) — `tools/blast2rma`, `tools/rma2info` | MEGANise | the official MEGAN installer, run unattended → `tools/megan/` | `--megan-dir DIR` · `MEGAN_DIR` |
+| **Python** ≥ 3.8 + **matplotlib** | reports, helper scripts | conda env (`tools/env`) | any `python3` with matplotlib in PATH |
+| **perl** with threads | cleanreads (read selection) | not installed — comes with Linux | — |
 | **NVIDIA GPU + driver** | basecalling | not installable by a user | — |
 
-A path you give (`--<tool>-path`, or `<TOOL>_BIN=` in the config) is used and nothing is installed for it; otherwise `install.sh` installs it and writes the path it used into `config/MEGANiseONT.conf`. A path in the config always beats the same program found in `PATH`. `MEGANiseONT check` lists what is found and where.
+For every program the rule is the same: a path you give (`--<tool>-path`, or `<TOOL>_BIN=` in the config) is used and nothing is installed for it; otherwise `install.sh` installs it and writes the path it used into `config/MEGANiseONT.conf`. A path in the config always beats the same program found in `PATH`. `MEGANiseONT check` lists what is found and where.
 
 ## Modules
 
 | module | input → output | what it does |
 |---|---|---|
-| `basecalling` | pod5 folder → `01_basecalling/duplex/*.duplex.bam`, `counts/duplex_counts.tsv` | **Multiplexing kit:** `dorado basecaller --kit-name` → `dorado demux --no-classify` → per barcode: read IDs → `pod5 subset` → `dorado duplex`. **Other kits:** `dorado duplex` on the whole run. Then a table of how many duplex reads were made. Simplex calls, demux BAMs and pod5 subsets are deleted at the end (`--keep-intermediate` keeps them). |
-| `cleanreads` | duplex BAM/FASTQ (file, folder or nested folders) → `02_cleanreads/` | remove simplex reads that contributed to duplex reads (`dx:i:-1`) → trim adapters/barcodes (multiplexed: `dorado demux --kit-name` again per barcode; otherwise `dorado trim --sequencing-kit --no-trim-primers`; primers are never trimmed) → porechop → min. average Q → min. length → GC → rename reads → FASTQ + FASTA (all clean reads) + a report of reads/bases left after each step |
-| `meganise` | FASTA/FASTQ (file or folder) → `03_meganise/*.rma6` | **a random 10 % of the reads by default** → `blastn -outfmt 5` against your local database (`--blast-db`, `--blast-threads`, default 4) → `acc2taxid.tsv` built from that database → `blast2rma … -s2t acc2taxid.tsv` → `rma2info -i <sample>.rma6 -m -c2c Taxonomy -n true -s > <sample>.summary.txt` → read-count cross-check of every file |
+| `basecalling` | pod5 folder (nested folders ok) → `01_basecalling/duplex/*.duplex.bam`, `counts/duplex_counts.tsv` | **Multiplexing kit:** `dorado basecaller --kit-name` → `dorado demux --no-classify` → per barcode: read IDs → `pod5 subset` → `dorado duplex`. **Other kits:** `dorado duplex` on the whole run. Then a table of how many duplex reads were made. Simplex calls, demux BAMs and pod5 subsets are deleted afterwards (`--keep-intermediate` keeps them). |
+| `cleanreads` | duplex BAM/FASTQ → `02_cleanreads/` | remove simplex reads that contributed to duplex reads (`dx:i:-1`) → trim adapters/barcodes (multiplexed: `dorado demux --kit-name` again per barcode; otherwise `dorado trim --sequencing-kit --no-trim-primers`; primers are never trimmed) → porechop → min. average Q (`--min-q`, 20) → min. length (`--min-len`, 1000) → GC → rename reads → FASTQ + FASTA |
+| `MEGANise` | FASTA/FASTQ or BLAST XML → `03_MEGANise/blast_xml/*.xml`, `03_MEGANise/*.rma6` | `blastn -outfmt 5` against your local database (default: a **random 10 %** of the reads; `--longest-percent`, `--random-percent`, `--bestQ-percent`) → `blast2rma` with the **long-read LCA**, counting **reads** per taxon (`--assign alignedBases` counts nucleotides); the TaxIDs come from the BLAST database, no MEGAN mapping file is needed; a taxonomy summary per sample and a read-count check |
 
-## Pipelines
+## Workflows
 
-| pipeline | starts from |
+| workflow | starts from | |
+|---|---|---|
+| `basecalling-cleanreads-MEGANise` (also `all`, or the package name `meganiseont`) | pod5 folder — one `.rma6` per barcode | the whole pipeline |
+| `cleanreads-MEGANise` | duplex BAM/FASTQ files you already have | cleaning + BLAST + MEGAN |
+| `basecalling-cleanreads` | pod5 folder — stops after the clean reads | = **ONT2cleanDuplex** |
+
+Other chains: run the modules one after the other with the same `-o` (a module without `-i` reads the previous module's output). `MEGANiseONT <workflow> -i INPUT -o OUTDIR ...` — `-i` is the input of the **first** module. `MEGANiseONT workflows` lists them; `MEGANiseONT check [module|workflow]` verifies the tools.
+
+## Nested input folders (`--flat`, `--pool`)
+A **unit** is any folder, at any depth, that directly holds the input files of the first module (`.pod5`; BAM/FASTQ; FASTA/FASTQ; BLAST `*.xml`).
+
+* **Every unit is analysed on its own** and its results go to `OUTDIR/<path below -i>/` — so `-i project` with `project/run1/pod5` and `project/run2/sub/pod5` gives `OUTDIR/run1/…` and `OUTDIR/run2/sub/…`. Every result folder holds `input_path.txt` (where the data came from); `OUTDIR/unit_map.tsv` lists result folder, input folder, number of input files, run name and status; `combined_read_statistics.tsv` and `combined_report.html` cover all folders.
+* Folders called `*_fail`, `*_skip`, hidden folders (and `unclassified*` for reads) are skipped; `--include-fail-skip` includes `*_fail` / `*_skip`.
+* A failing unit does **not** stop the others; the exit status is 1 if any unit failed, and the same command resumes where it stopped. A single folder (even deep below `-i`) gives flat output in `OUTDIR` as usual. The folders MEGANiseONT itself made in an earlier run (`01_basecalling/duplex`, `02_cleanreads/fastq`, …) are not repeated in the new paths, so the output of an earlier run can be used as `-i`.
+* `-n NAME` is the run name; with nested folders each unit is called `NAME_<path with _>`.
+* **`--flat`** (from `cleanreads` on; **not** for `basecalling`) = no splitting: ONE run — a folder with sub-folders = one sample per sub-folder, all results together in `OUTDIR`.
+* **`--pool`** merges the reads into ONE sample; **`--flat --pool`** merges the reads of all folders into one sample.
+
+## Read statistics (error-probability quality)
+The quality of a read is the **error-probability based** one: `Q = −10·log10( mean( 10^(−q/10) ) )` over the bases of the read; an arithmetic mean of Phred values is never used (a read with Q10 and Q20 bases is Q 12.6, not 15). The mean Q of a set of reads is calculated the same way over the reads (so poor reads weigh in, as they should). `cleanreads` filters with NanoFilt, whose `-q` check is the error-probability one; `MEGANiseONT check cleanreads` verifies this with a two-read test.
+
+For every unit a **read-statistics funnel** is written (`read_statistics.tsv`): reads, bases, mean read length, N50, mean and median read Q after every step of every module that ran (all reads of the barcode → duplex reads → cleanreads steps → reads sent to BLAST → reads with a BLAST hit → reads assigned to a taxon).
+
+## Report
+At the end of every run (and with `MEGANiseONT report -o OUTDIR` for a finished one; `--no-report` switches it off) a **detailed report** is written: `MEGANiseONT_report.html` (one self-contained file with the plots embedded) plus `report_tables/*.tsv` and `report_plots/*.png`. Sections depend on the modules that ran:
+
+* run summary: command line, version, input/output paths, the **settings that differ from the defaults**, date, host, threads
+* read statistics (the funnel above, with plots)
+* basecalling: reads, duplex/simplex counts per barcode
+* cleanreads: reads and bases after each step, histograms of read length and quality
+* BLAST / MEGAN: reads blasted and with a hit, reads per taxon, the top taxa
+* **software used for which part of the analysis, with versions** (`logs/software_versions.tsv`)
+* paths of all result files
+
+Nested runs get one report per unit plus `combined_report.html` with links.
+
+## MEGANise
+`MEGANiseONT MEGANise -i reads.fasta -o OUT --blast-db /db/nt [options]` (input: a FASTA/FASTQ file or a folder of them; or BLAST XML files = import only, with `--fasta-dir`). Per sample, in `OUT/03_MEGANise/`:
+
+| file | content |
 |---|---|
-| `basecalling-cleanreads-meganise` (alias `all`) | pod5 folder |
-| `cleanreads-meganise` | duplex BAM/FASTQ |
+| `blast_xml/*.xml` | the BLAST XML (`blastn -outfmt 5`); the name carries the settings, e.g. `BC01.fasta-10-10e30-nt.xml` = sample, hits kept per read, e-value, database |
+| `*.rma6` | the MEGAN file: **reads per taxon** (long-read LCA) |
+| `*.summary.txt` | taxonomy summary per sample (`rma2info`) |
+| `acc2taxid.tsv` | accession → TaxID, read from the BLAST database (no MEGAN mapping file needed) |
+| `megan_batch_summary_*.csv` | the read-count check: reads in the FASTA that was blasted vs reads counted in MEGAN |
 
-`MEGANiseONT <pipeline> -i INPUT -o OUTDIR ...` — `-i` is the input of the **first** module, later modules read the previous module's output automatically. `MEGANiseONT workflows` lists them; `MEGANiseONT check [module|pipeline]` verifies tools, GPU and databases.
+* **Which reads are blasted** (at most ONE of the three; giving any of them replaces the default): **default a random 10 %**; `--bestQ-percent N` (best N % by read quality, FASTQ only), `--longest-percent N`, `--random-percent N` (`--seed N`); `--random-percent 100` = all reads.
+* `--blast-only` stops after the BLAST XML (a machine without MEGAN); `--assign alignedBases` counts nucleotides instead of reads; `--set MEGAN_READS=short` uses the naive LCA; `--blast-threads N` (default 4); the e-value is `BLAST_EVALUE` (default `10e-30`).
 
-## Which reads `meganise` uses
-**Default: a random 10 %** of the reads of every sample (seed 1, reproducible; at least one read). Change it with ONE of:
+## Databases: where to download them and how MEGANiseONT finds them
 
-| option | reads used |
-|---|---|
-| `--random-percent N` (`--seed S`) | a random N % (FASTA or FASTQ) |
-| `--longest-percent N` | the longest N % (FASTA or FASTQ) |
-| `--best-q-percent N` | the best N % by mean read quality (FASTQ only; in a pipeline MEGANiseONT then reads the clean FASTQ) |
-| `--all-reads` | every read |
+MEGANiseONT installs programs, **not** databases (they are very large). You download them once, and then tell MEGANiseONT the path — either with an option on every run or once in `config/MEGANiseONT.conf` (a copy of `config/MEGANiseONT.conf.example`). `MEGANiseONT check` tells you whether the databases are found and usable.
 
-Choosing `--longest-percent` or `--best-q-percent` switches the random default off by itself; two subsets at once are refused. The subset is logged (`reads used : random 10 % (seed 1)`), and the MEGAN count check compares against the FASTA that was really blasted (`03_meganise/blast_xml/fasta/`). `cleanreads` always keeps all clean reads. Changing the subset on an existing output folder redoes BLAST and the `.rma6` of that sample.
+### BLAST database (for MEGANise)
+* **BLAST+** and **MEGAN6** are installed by `./install.sh` (see "Software needed"); or point to your own with `--blast-path`, `--megan-dir`.
+* **BLAST database:** the NCBI `nt` database (very large, > 300 GB) or any other BLAST nucleotide database. `./install.sh --with-nt /data/blast` downloads and unpacks nt (hours; rerun to resume) and writes `BLAST_DB=/data/blast/nt` into the config; or do it yourself (`update_blastdb.pl --decompress nt`) and give it with `--blast-db /data/blast/nt` or `BLAST_DB` in the config. Give the path **with the database name and without an extension**. The database needs its taxonomy files (`taxdb.btd`, `taxdb.bti`) because the TaxIDs of the hits are read from it. 
+* `MEGANiseONT check MEGANise --blast-db /data/blast/nt` verifies the programs and the database.
 
-## Taxonomy for MEGAN: no mapping db needed
-`meganise` reads the accessions of all `<Hit>` entries of the BLAST XML, asks the BLAST database for their TaxIDs (`blastdbcmd -entry_batch -outfmt "%a %T"`), and writes `03_meganise/acc2taxid.tsv` (`Accession<TAB>TaxID`, no header; every accession with and without version). The table is extended, never rebuilt; accessions missing from the database are reported in the log and left out. `--blast-db` (or `BLAST_DB`) is therefore required. MEGAN's help describes `-s2t` as the *synonyms*-to-taxonomy file and `-a2t` as the *accession*-to-taxonomy file: `-s2t` is the default here; if reads stay unassigned, run with `--set MEGAN_TAXA_OPTION=-a2t`. `MEGAN_READS=long|short` selects long-read LCA (`-lg -alg longReads`, the **default**) or short-read naive LCA. MEGAN counts the **number of reads** per taxon (`-ram readCount`, default); `--set MEGAN_ASSIGN=alignedBases` counts aligned nucleotides instead. Note that blast2rma may also parse taxon names from the hit descriptions by itself (`-tn`, default true).
-
-The taxonomy summary per sample is written next to each `.rma6` (also for already-imported files when missing). Switch off with `--set MEGAN_SUMMARY=0`; change the arguments with `--set MEGAN_SUMMARY_ARGS="..."`. A failing summary is reported in the notes column but does not fail the import.
+### Other downloads
+* **Dorado models** are downloaded by dorado at first use (internet needed; or `dorado download --model sup` beforehand).
 
 ## Requirements
-* Linux x86_64, no root. **NVIDIA GPU + driver** for `basecalling`; other modules need none.
-* perl with threads (only for `--best-q-percent`); conda/mamba is used when present (`--install-miniforge` sets it up), without conda the tools are built directly and `make` + `g++` are needed
+* Linux x86_64, no root. **NVIDIA GPU + driver** for `basecalling`; the other modules need none.
+* perl with threads (normal on Debian/Ubuntu/RHEL); conda/mamba is used when present (`--install-miniforge` sets it up), without conda the tools are built directly and `make` + `g++` are needed
 * Internet during install and for Dorado's first model download
-* A local BLAST database (e.g. NCBI NT)
+* A BLAST database such as nt (see "Databases"; `--with-nt DIR` downloads it).
 
 ## Install
 ```bash
-git clone https://github.com/ONT-sequence-analyses/MEGANiseONT.git && cd MEGANiseONT     # or: tar xzf MEGANiseONT-2.0.1.tar.gz && cd MEGANiseONT
+tar xzf MEGANiseONT-1.0.2.tar.gz && cd MEGANiseONT      # or: git clone https://github.com/ONT-sequence-analyses/MEGANiseONT.git
 ./install.sh --install-miniforge --link-bin ~/.local/bin
 ```
-For **every** program in the table at the top, `install.sh` first uses the executable you name (`--samtools-path`, `--blast-path`, `--nanofilt-path`, `--pod5-path`, `--dorado-path`, `--porechop-path`, `--megan-dir` — nothing is downloaded for it); everything else is installed: one conda environment in `tools/env` (python and every conda tool you did not name — a single solve), **pod5** with pip, **Dorado** and **MEGAN CE** from their official sites, **Porechop 0.2.4** from GitHub (built from source, not from conda; needs `g++`). If conda is missing, fails, or does not provide a tool, that tool is downloaded and built/unpacked into `tools/<name>/` (samtools from source — needs `make` and `g++` —, BLAST+ as NCBI's precompiled binaries, NanoFilt and pod5 with pip). The path of **every** tool that ends up being used is written into `config/MEGANiseONT.conf` (`SAMTOOLS_BIN=…`, `NANOFILT_BIN=…`, `BLASTN_BIN=…`, `BLASTDBCMD_BIN=…`, `POD5_BIN=…`, `DORADO_BIN=…`, `PORECHOP_BIN=…`, `MEGAN_DIR=…`), then `MEGANiseONT check` runs. Nothing has to be exported by hand: MEGANiseONT puts the configured executables on `PATH` itself. Download failures do not stop the installer; it lists them at the end, and the config is written even if the installer is interrupted. Examples:
+For **every** program in the table at the top, `install.sh` first uses the executable you name (`--<tool>-path`; nothing is downloaded for it); everything else is installed: one conda environment in `tools/env` (python, matplotlib and every conda tool you did not give a path for), Dorado and Porechop in `tools/`, MEGAN in `tools/megan`. The path that ends up being used for each program is written to `config/MEGANiseONT.conf` (`SAMTOOLS_BIN=…`), so nothing has to be added to `PATH` by hand.
 ```bash
 ./install.sh --install-miniforge                                   # install everything
-./install.sh --blast-path /opt/ncbi-blast/bin --skip-tool porechop # use this BLAST+, no Porechop
+./install.sh --blast-path /opt/blast/bin --megan-dir /opt/megan        # use your own BLAST+ and MEGAN
 ./install.sh --skip-env --dorado-path /opt/dorado/bin/dorado       # no conda: PATH tools are used, the rest is built into tools/
+./install.sh --dry-run                                             # show the plan, write nothing
 ```
-The conda step uses the fast libmamba solver (mamba/micromamba, conda >= 23.10, or conda-libmamba-solver); with an older conda that only has the classic solver, `--install-miniforge` makes the installer use a private Miniforge in `tools/` instead, because the classic solver can sit on "Solving environment" for hours (Ctrl-C and rerun if you see that). Options: `--prefix`, `--env-name NAME` (use a named conda env instead of `tools/env`), `--skip-env`, `--skip-tool NAME` (samtools nanofilt blast pod5 dorado porechop megan), `--<tool>-path`, `--blast-version`, `--samtools-version`, `--dorado-version`, `--megan-version`, `--porechop-version`, `--porechop-tarball FILE` (offline), `--megan-dir DIR`, `--with-nt DIR`, `--link-bin DIR`, `--dry-run`.
+The conda step uses the fast libmamba solver (mamba/micromamba, conda ≥ 23.10, or conda-libmamba-solver); with an older conda, `--install-miniforge` makes the installer use a private Miniforge in `tools/` instead. Options: `--prefix`, `--env-name NAME` (a named conda env), `--skip-env`, `--link-bin DIR`, `--skip-tool NAME`; `./install.sh --help` lists all. Then edit `config/MEGANiseONT.conf` if you want other defaults and run `MEGANiseONT check`.
 
-## Nested pod5 folders (several runs / samples in one parent folder)
-Give the parent folder as `-i`. MEGANiseONT looks at every folder below it, at any depth, and runs the **whole pipeline separately for each folder that directly contains `.pod5` files**. Folders named `*_fail` / `*_skip` (MinKNOW) and hidden folders are left out (`--set POD5_INCLUDE_FAIL_SKIP=1` includes them).
+## Uninstall
+```bash
+./uninstall.sh --dry-run     # list what would be removed
+./uninstall.sh               # asks, then removes tools/ (what install.sh created), the named conda env, the --link-bin link and config/MEGANiseONT.conf
+./uninstall.sh --keep-config --yes
 ```
-MEGANiseONT all -i /data/project -o /results --kit SQK-NBD114-24 --blast-db /db/nt
-/data/project/runA/sample1/*.pod5   ->  /results/runA/sample1/01_basecalling … 03_meganise
-/data/project/runC/x/y/z/*.pod5     ->  /results/runC/x/y/z/…
-/results/unit_map.tsv               output_folder · input_folder · pod5_files · name · status
-/results/runA/sample1/input_path.txt   the pod5 folder this result came from
-```
-* **Traceability:** the output folder path equals the path below `-i`; every result folder holds `input_path.txt`, and `unit_map.tsv` in the top output folder lists all of them with their status (`ok` / `FAILED`). A `.pod5` file directly in `-i` is analysed as its own run in `OUTDIR/<name of -i>`.
-* Run names (sample names for non-barcoded kits) are the path with `/` → `_`, prefixed with `-n NAME_` when `-n` is given.
-* A failing folder does not stop the others; the exit code is non-zero if any failed. Rerun the same command to resume: finished modules and files are skipped.
-* Only **one** pod5 folder found (even deep inside)? Then the output goes straight into `-o`, as for a plain folder.
-* Applies to pipelines and modules that start with `basecalling`. `cleanreads` / `meganise` inputs keep their own rules (see *Input shapes*).
-
-## Dorado duplex crashes
-`dorado duplex` output is written to `01_basecalling/logs/dorado_duplex_<sample>.log`. If it crashes (e.g. `free(): corrupted unsorted chunks`, segmentation fault) it is run once more with `--batchsize 64` (`DORADO_DUPLEX_RETRY_EXTRA`, empty = no retry). A sample that still fails is named at the end, the other samples finish, and a rerun redoes only the failed one. Extra duplex-only options: `DORADO_DUPLEX_EXTRA`.
+Kept: programs you pointed to with `--<tool>-path`, a BLAST database from `--with-nt` (delete that folder yourself), your result folders and the package folder itself (`rm -rf` it as the last step). `install.sh` records what it did in `tools/.MEGANiseONT_install`.
 
 ## Kits: multiplexed or not
-`--kit NAME` (or `KIT_NAME` in the config) is required for `basecalling` and `cleanreads`. MEGANiseONT knows the common kits: barcoded (`NBD`, `RBK`, `RAB`, `16S`, `PCB`, `MAB`, `PBK`, `PBC`, `LWB`, `RLB`, `RPB`, `BCS` in the name) and non-barcoded (`LSK`, `RAD`, `ULK`, `DCS`, `PCS`, `RNA`, `APK`, `LRK`, `CS9`). For any other kit it **asks whether it is barcoded**; in a non-interactive run pass `--multiplexed yes|no`.
+`--kit NAME` (or `KIT_NAME` in the config) is required for `basecalling` and `cleanreads`. MEGANiseONT knows the common kits: barcoded (`NBD`, `RBK`, `RAB`, `16S`, `PCB`, `MAB`, `PBK`, `PBC`, `LWB`, `RLB`, `RPB`, `BCS` in the name) and non-barcoded (`LSK`, `RAD`, `ULK`, `DCS`, `PCS`, `RNA`, `APK`, `LRK`, `CS9`). For any other kit it **asks whether it is barcoded**; in a non-interactive run pass `--multiplexed yes|no`. A kit name written after another option (`--kit SQK-NBD114-24 SQK-LSK114`) or without `--kit` gets a hint.
 
-## Input shapes
-| module | input | what is processed |
-|---|---|---|
-| `cleanreads` | one `.bam` / `.fastq` / `.fq` (`.gz` ok) | that file, one sample |
-| | folder with read files | one sample per file (`--set CLEAN_POOL=1`: all files = one sample) |
-| | folder with sub-folders (any depth) | one sample per sub-folder; `unclassified*`, `*_fail`, `*_skip` are skipped |
-| `meganise` | one FASTA/FASTQ file, or a folder of them | one sample per file (FASTQ is converted to FASTA) |
+## Input shapes for `cleanreads`
+| input | what is cleaned |
+|---|---|
+| one `.bam` / `.fastq` / `.fq` (`.gz` ok) | that file, one sample |
+| folder with read files | all files of the folder = one sample (e.g. `barcode01/`); loose files in `-i` itself: one sample per file (`--pool`: one sample) |
+| folder with sub-folders (any depth) | one analysis per folder, see "Nested input folders" (`--flat`: one sample per folder in one run) |
+
+`unclassified*`, `*_fail`, `*_skip` and hidden names are skipped. Directly after `basecalling`, each barcode is cleaned on its own (unclassified is never part of it). A label containing `barcodeNN` gives the FASTA name `BCNN`.
 
 ## Output layout
 ```
 OUTDIR/
   01_basecalling/  duplex/<barcodeNN|NAME>.duplex.bam   counts/duplex_counts.tsv
   02_cleanreads/   fastq/*.clean.fastq   fasta/BCnn.fasta (all clean reads)   cleanreads_report.tsv/.html   sample_map.tsv   skipped_samples.txt
-  03_meganise/     <sample>.fasta-10-10e30-nt.rma6   <sample>.…summary.txt   acc2taxid.tsv   megan_batch_summary_*.csv   megan_logs/
-                   blast_xml/  <sample>.fasta-10-10e30-nt.xml   fasta/ (the reads that were blasted)
-  logs/
+  03_MEGANise/     blast_xml/*.xml   *.rma6   *.summary.txt   acc2taxid.tsv   megan_batch_summary_*.csv
+  logs/            run_info.tsv   software_versions.tsv   <module>.log
+  read_statistics.tsv   MEGANiseONT_report.html   report_tables/   report_plots/
+  (nested input:)  <unit path>/ with the same layout for every unit,   unit_map.tsv   combined_read_statistics.tsv   combined_report.html
 ```
 
 ## Resume
-Finished work is skipped on rerun (duplex BAMs, cleaned samples, complete BLAST XML, existing `.rma6`); a pipeline skips completed modules (`.done_<module>`). `--force` redoes everything; `--dry-run` shows the plan.
+Finished work is skipped on rerun (duplex BAMs, cleaned samples, complete BLAST XML, existing `.rma6`); a workflow skips completed modules (`.done_<module>`); with nested folders only the unfinished units are run. `--force` redoes everything; `--dry-run` shows the plan.
 
-## Notes
+## If dorado duplex crashes (segmentation fault)
+`basecalling` writes dorado's own messages for every barcode to `01_basecalling/logs/dorado_duplex_<barcode>.log` and reports the exit code (139 = segmentation fault, 137 = killed, often out of memory). A crash is retried once with `DORADO_DUPLEX_RETRY_EXTRA` (default `--batchsize 64`; set it empty for no retry). A barcode that still fails does not stop the others: they are finished, the failed barcode is named, its pod5 subset and the demux BAMs are kept, and the run ends with an error. Rerun the same command to finish only the failed barcode.
+
+## Important notes
+* **Read length / quality filtering uses NanoFilt**, not porechop — porechop has no Q or length filter. Porechop is kept for adapter cleanup (`USE_PORECHOP=0` skips it).
 * Removal of duplex-parent simplex reads needs the `dx` tag, which BAM carries. FASTQ input without `dx` in the headers cannot be filtered this way (a warning is printed).
-* `--option=value` works as well as `--option value`. A kit name without `--kit` (`... --keep-intermediate SQK-LSK114`) gives the hint "a kit name must follow --kit".
-* Config search order: `-c FILE`, `$MEGANISEONT_CONFIG`, `./MEGANiseONT.conf`, `~/.config/MEGANiseONT/MEGANiseONT.conf`, `<bundle>/config/MEGANiseONT.conf`. Any setting: `--set KEY=VALUE`.
-
-## Uninstall
-```bash
-./uninstall.sh --dry-run        # list what would be removed
-./uninstall.sh                  # asks for confirmation (use --yes in scripts)
-rm -rf /path/to/MEGANiseONT     # last step: delete the package folder itself
-```
-`uninstall.sh` removes only what `install.sh` created: everything in the install folder (`tools/` or your `--prefix`: the conda env, a private Miniforge, `pyenv/`, `dorado-*`, `Porechop-*`, `samtools-*`, `ncbi-blast-*`, `megan/`, downloaded archives and logs), a **named** conda env if you installed with `--env-name`, the `MEGANiseONT` link from `--link-bin` (only if it still points to this package), and `config/MEGANiseONT.conf` (`--keep-config` keeps it). `install.sh` writes a small record (`tools/.MEGANiseONT_install`) so the options do not have to be repeated.
-**Not touched:** programs you pointed to with `--<tool>-path` / `--megan-dir`, a BLAST database made with `--with-nt DIR` (very large: delete that folder yourself), your result folders, conda/pip caches (`conda clean --all`). The script refuses to work on `/` or your home folder and shows the list before removing anything.
+* Dorado's exact trimming of barcodes/adapters in duplex reads is not documented in detail; check a small real run.
+* Config search order: `-c FILE`, `$ONTANALYZER_CONFIG`, `./MEGANiseONT.conf`, `~/.config/MEGANiseONT/MEGANiseONT.conf`, `<bundle>/config/MEGANiseONT.conf`. Any setting: `--set KEY=VALUE`; `config/MEGANiseONT.conf.example` lists them all.
+* **What was tested:** the pipeline logic (file names, nested folders, resume, counts, statistics, reports, installer, uninstaller) with stand-in programs in `tests/mock_bin`. The real Dorado, pod5, samtools, Porechop, NanoFilt, BLAST+, MEGAN were **not** run in this environment — run `MEGANiseONT check` and a small real dataset first.
 
 ## Tests
 ```bash
-bash tests/run_tests.sh        # pipelines, nested folders, crash retry, taxonomy: stand-in tools, no GPU/NCBI/MEGAN needed
-bash tests/test_uninstall.sh   # install + uninstall with a stub conda
+bash tests/run_tests.sh          # modules, workflows, resume, kits, dorado crashes, tool paths
+bash tests/test_features.sh      # nested folders, --flat/--pool, read statistics, reports, option forms, module names
+bash tests/test_help.sh          # --help pages: every part lists its options, and only those
+bash tests/test_manual.sh        # every MEGANiseONT command in the tutorials of docs/MEGANiseONT_Manual.md is accepted (--dry-run)
+bash tests/test_package.sh       # only this package's modules and options exist; links to the other packages
+bash tests/test_installer.sh     # install.sh with a stand-in conda
+bash tests/test_uninstall.sh     # install.sh + uninstall.sh
 ```
+No GPU, network or real tools needed.
+
+## Pushing to GitHub
+```bash
+cd MEGANiseONT
+git init -b main && git add . && git commit -m "MEGANiseONT 1.0.2"
+git remote add origin https://github.com/ONT-sequence-analyses/MEGANiseONT.git
+git push -u origin main
+```
+`.gitignore` leaves out `tools/` (installed programs) and `config/MEGANiseONT.conf` (your paths).
+
+## Changes
+**1.0.2** — rebuilt on the ONTanalyzer 1.0.2 code (the version number now follows ONTanalyzer; the earlier numbering of this package was 2.0.1). **Command line differences from MEGANiseONT 2.0.1:** the module is called `MEGANise` (lower case `meganise` also works) and its output folder is `03_MEGANise` (was `03_meganise`); the subset option is `--bestQ-percent` (was `--best-q-percent`); `--all-reads` is gone (use `--random-percent 100`); the workflows are `basecalling-cleanreads-MEGANise` and `cleanreads-MEGANise` (also `basecalling-cleanreads`). New: `--blast-only` (stop after the BLAST XML), a short `--help` page for every module and workflow (`--help-all` and Part 3 of the manual hold the long text), a manual with tutorials (`docs/MEGANiseONT_Manual.md`), read statistics with error-probability quality, an HTML report for every run and `combined_report.html` for nested runs, `--flat`, `--pool`, `--include-fail-skip`.
+**2.0.1** — previous stand-alone release.

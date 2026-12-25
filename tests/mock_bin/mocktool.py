@@ -175,6 +175,30 @@ if tool == "NanoFilt":
             print(f"{h}\n{s}\n+\n{q}")
     sys.exit(0)
 
+if tool == "seqkit" and a[0] == "grep":          # seqkit grep [-v] -f IDS FILE  (IDs = first word of the header), result on stdout
+    if os.environ.get("MOCK_SEQKIT_ARGS"): open(os.environ["MOCK_SEQKIT_ARGS"], "a").write(" ".join(a) + "\n")
+    if os.environ.get("MOCK_SEQKIT_FAIL"): sys.exit("mock seqkit: simulated failure")
+    inv = "-v" in a; ids = {l.strip() for l in open(a[a.index("-f") + 1]) if l.strip()}
+    src = [x for x in a[1:] if os.path.isfile(x) and x != a[a.index("-f") + 1]][-1]
+    import gzip
+    fh = gzip.open(src, "rt") if src.endswith(".gz") else open(src)
+    first = fh.read(1); fh.seek(0)
+    if first == "@":
+        while True:
+            h = fh.readline()
+            if not h: break
+            rec = h + fh.readline() + fh.readline() + fh.readline()
+            if (h[1:].split()[0] in ids) != inv: sys.stdout.write(rec)
+    else:
+        rec, keep = "", None
+        for line in fh:
+            if line.startswith(">"):
+                if rec and keep: sys.stdout.write(rec)
+                rec = line; keep = (line[1:].split()[0] in ids) != inv
+            else: rec += line
+        if rec and keep: sys.stdout.write(rec)
+    sys.exit(0)
+
 if tool == "seqkit":
     assert a[0] == "stats"
     out = a[a.index("-o") + 1]; files = [x for x in a[1:] if x.endswith(".fastq")]
@@ -319,12 +343,30 @@ if tool == "flye":
     open(os.path.join(out, "params.json"), "w").write("{}")
     open(os.path.join(out, "flye.log"), "w").write("mock flye\n")
     k = max(1, min(3, nreads // 2))
+    # read names: reads called *mito* / *chlo* make an organelle-like assembly (contig_mito_1 / contig_chlo_1)
+    kinds = {"mito": 0, "chlo": 0, "other": 0}
+    for f in files:
+        op = gzip.open if f.endswith(".gz") else open
+        with op(f, "rt") as fh:
+            ln = 0
+            for line in fh:
+                ln += 1
+                if line.startswith(">") or (not line.startswith(">") and ln % 4 == 1 and line.startswith("@")):
+                    nm = line[1:].split()[0]
+                    kinds["mito" if "mito" in nm else ("chlo" if "chlo" in nm else "other")] += 1
+    if os.environ.get("MOCK_FLYE_READS"):
+        with open(os.environ["MOCK_FLYE_READS"], "a") as fh:
+            fh.write(f"{out} mito={kinds['mito']} chlo={kinds['chlo']} other={kinds['other']} numt={0}\n")
+    # organelle-like read set: one contig per organelle kind that has >= 2 reads (contig_mito_1, contig_chlo_1), else ordinary contigs
+    org = [kd for kd in ("mito", "chlo") if kinds[kd] >= 2 and kinds[kd] * 2 >= kinds["other"]]
+    contigs = []
+    if org: contigs = [(f"contig_{kd}_1", 5000 if kd == "mito" else 8000, "Y") for kd in org]
+    else: contigs = [(f"contig_{c}", 1000 * (k - c + 2), "Y" if c == 1 else "N") for c in range(1, k + 1)]
     with open(os.path.join(out, "assembly.fasta"), "w") as fa, open(os.path.join(out, "assembly_info.txt"), "w") as inf:
         inf.write("#seq_name\tlength\tcov.\tcirc.\trepeat\tmult.\talt_group\tgraph_path\n")
-        for c in range(1, k + 1):
-            L = 1000 * (k - c + 2)
-            fa.write(f">contig_{c}\n{'ACGT' * (L // 4)}\n")
-            inf.write(f"contig_{c}\t{L}\t{10 * c}\t{'Y' if c == 1 else 'N'}\tN\t1\t*\t{c}\n")
+        for c, (nm, L, circ) in enumerate(contigs, 1):
+            fa.write(f">{nm}\n{'ACGT' * (L // 4)}\n")
+            inf.write(f"{nm}\t{L}\t{10 * c}\t{circ}\tN\t1\t*\t{c}\n")
     sys.exit(0)
 
 if tool == "cd-hit-est":
@@ -364,6 +406,10 @@ if tool == "mafft":
         else: sq.append(l.strip())
     if h is not None: recs.append((h, "".join(sq)))
     if "--adjustdirection" not in a: sys.stderr.write("mock mafft: expected --adjustdirection\n")
+    if os.environ.get("MOCK_MAFFT_REFSHIFT"):        # first query starts N columns later than the others
+        recs = [(h, "-" * int(os.environ["MOCK_MAFFT_REFSHIFT"]) + s_ if h == "Q_q1" else s_) for h, s_ in recs]
+    if os.environ.get("MOCK_MAFFT_GAPPY"):           # one database hit that is mostly gaps in the first query's span
+        recs = [(h, "-" * 95 + s_[95:] if h.startswith("H_SUBJ1") else s_) for h, s_ in recs]
     W = max(len(s_) for _, s_ in recs)
     for k, (h, s_) in enumerate(recs):
         pre = "_R_" if os.environ.get("MOCK_MAFFT_REVERSE") and k == 1 else ""
@@ -372,11 +418,164 @@ if tool == "mafft":
 
 if tool == "fastme":
     g = lambda f: a[a.index(f) + 1]
+    if os.environ.get("MOCK_FASTME_ARGS"): open(os.environ["MOCK_FASTME_ARGS"], "a").write(" ".join(a) + "\n")
     lines = open(g("-i")).read().split("\n")
     n = int(lines[0].split()[0]); names = [l.split()[0] for l in lines[1:1 + n]]
     if n < 4: sys.exit("mock fastme: needs >= 4 taxa")
-    t = "(" + names[0] + ":0.1," + names[1] + ":0.2,(" + ",".join(f"{x}:{0.05 * (k + 1):.2f}" for k, x in enumerate(names[2:])) + "):0.03);"
+    if not any(x.startswith("-d") for x in a): sys.exit("mock fastme: no -d<model>: the file would be read as a distance matrix")
+    if any(len(x) > 10 for x in names): sys.exit("mock fastme: taxon name longer than 10 characters")
+    if os.environ.get("MOCK_FASTME_NO_T") and "-T" in a: sys.exit("mock fastme: -T not supported (single-thread build)")
+    t = "(" + names[0] + ":-0.0123," + names[1] + ":0.000000,(" + ",".join(f"{x}:{0.05 * (k + 1):.2f}" for k, x in enumerate(names[2:])) + ")" + (str(int(int(a[a.index("-b") + 1]) * 0.947)) if "-b" in a else "") + ":0.03);"
     open(g("-o"), "w").write(t + "\n"); sys.exit(0)
+
+# ----------------------------------------------------------------------------------------------------------------
+# tools added for ONTanalyzer 1.0.0: minimap2, quast.py, gfastats, inspector.py, busco, raxml-ng, mb
+# ----------------------------------------------------------------------------------------------------------------
+def fa_records(path):
+    import gzip
+    op = gzip.open if path.endswith(".gz") else open
+    with op(path, "rt") as fh:
+        first = fh.read(1); fh.seek(0)
+        if first == ">":
+            name, seq = None, []
+            for line in fh:
+                if line.startswith(">"):
+                    if name is not None: yield name, "".join(seq)
+                    name, seq = line[1:].split()[0], []
+                else: seq.append(line.strip())
+            if name is not None: yield name, "".join(seq)
+        elif first == "@":
+            while True:
+                h = fh.readline()
+                if not h: return
+                sq = fh.readline().strip(); fh.readline(); fh.readline()
+                yield h[1:].split()[0], sq
+
+if tool == "minimap2":
+    # minimap2 [-x P] [-c] [-t N] REF QUERY : a PAF written from the NAMES of the query sequences
+    #   *mito*  -> the whole sequence, identity 0.97, on a reference called mito|... (or containing 'mito')
+    #   *chlo*  -> same with chlo
+    #   *numt*  -> only 40 % of the read on the mito reference (identity 0.95)   (a nuclear copy of organelle DNA)
+    if "-d" in a:                                       # minimap2 -x map-ont -d OUT.mmi REF.fa : the 'index' is a copy of the FASTA
+        import shutil
+        if os.environ.get("MOCK_MINIMAP2_ARGS"): open(os.environ["MOCK_MINIMAP2_ARGS"], "a").write(" ".join(a) + "\n")
+        if os.environ.get("MOCK_MINIMAP2_INDEXFAIL"): sys.exit("mock minimap2: simulated index failure")
+        shutil.copy(a[-1], a[a.index("-d") + 1]); sys.exit(0)
+    pos, i = [], 0
+    while i < len(a):
+        if a[i] in ("-x", "-t", "-k", "-w", "-N", "-f", "-r", "-g", "-z", "-A", "-B", "-O", "-E", "-s", "-u", "-I"): i += 2; continue
+        if a[i].startswith("-"): i += 1; continue
+        pos.append(a[i]); i += 1
+    if os.environ.get("MOCK_MINIMAP2_ARGS"): open(os.environ["MOCK_MINIMAP2_ARGS"], "a").write(" ".join(a) + "\n")
+    if os.environ.get("MOCK_MINIMAP2_FAIL") and os.environ["MOCK_MINIMAP2_FAIL"] in " ".join(a): sys.exit("mock minimap2: simulated failure")
+    ref, qry = pos[-2], pos[-1]
+    refs = [(n, len(sq)) for n, sq in fa_records(ref)]
+    def pick(kind):
+        c = [r for r in refs if r[0].startswith(kind + "|")] or [r for r in refs if kind in r[0]]
+        return c[0] if c else None
+    # contaminant tests (--contam-fasta), driven by the read NAME, on the first / second sequence of the contaminant FASTA:
+    #   *cfull*  whole read, identity 0.95, MAPQ 60   -> removed          *cpart*  30 % of the read -> kept
+    #   *clow*   whole read, identity 0.70            -> kept (identity)  *cmapq*  whole read, MAPQ 5 -> kept
+    #   *cmulti* two hits of 30 % each (two contaminant sequences) -> removed    *cnoc*  whole read, but PAF 10/11 are anchor counts (only exact with -c)
+    withc = "-c" in a
+    for q, sq in fa_records(qry):
+        L = len(sq)
+        hits = []
+        if "cfull" in q: hits = [(0, L, 0.95, 60)]
+        elif "cpart" in q: hits = [(0, int(L * 0.3), 0.95, 60)]
+        elif "clow" in q: hits = [(0, L, 0.70, 60)]
+        elif "cmapq" in q: hits = [(0, L, 0.95, 5)]
+        elif "cmulti" in q: hits = [(0, int(L * 0.3), 0.95, 60, 0), (int(L * 0.5), int(L * 0.8), 0.95, 60, 1)]
+        elif "cnoc" in q: hits = [(0, L, 0.95 if withc else 0.40, 60)]
+        for h in hits:
+            t = refs[h[4] if len(h) > 4 and len(refs) > h[4] else 0]
+            span = h[1] - h[0]; mt = int(span * h[2])
+            print("\t".join(map(str, [q, L, h[0], h[1], "+", t[0], t[1], 0, min(span, t[1]), mt, span, h[3]])))
+        for kind in (() if hits else ("mito", "chlo", "numt")):
+            if kind in q:
+                t = pick("mito" if kind == "numt" else kind)
+                if not t: break
+                span, ident = (L, 0.97) if kind != "numt" else (max(1, int(L * 0.4)), 0.95)
+                span = min(span, t[1])
+                blk = span; mt = int(blk * ident)
+                print("\t".join(map(str, [q, L, 0, span, "+", t[0], t[1], 0, span, mt, blk, 60])))
+                break
+    sys.exit(0)
+
+if tool == "quast.py":
+    g = lambda f: a[a.index(f) + 1]
+    if os.environ.get("MOCK_QUAST_ARGS"): open(os.environ["MOCK_QUAST_ARGS"], "a").write(" ".join(a) + "\n")
+    asm = a[0]; out = g("-o"); os.makedirs(out, exist_ok=True)
+    recs = list(fa_records(asm)); L = sorted((len(s) for _, s in recs), reverse=True)
+    rows = [("# contigs", len(L)), ("Largest contig", L[0] if L else 0), ("Total length", sum(L)), ("N50", L[0] if L else 0), ("GC (%)", "50.00")]
+    if "-r" in a: rows += [("Reference length", sum(len(s) for _, s in fa_records(g("-r")))), ("Genome fraction (%)", "97.5"), ("NGA50", L[0] if L else 0)]
+    with open(os.path.join(out, "report.tsv"), "w") as fo:
+        fo.write("Assembly\t" + os.path.basename(asm).rsplit(".", 1)[0] + "\n")
+        for k, v in rows: fo.write(f"{k}\t{v}\n")
+    sys.exit(0)
+
+if tool == "gfastats":
+    recs = list(fa_records(a[0])); L = sorted((len(s) for _, s in recs), reverse=True)
+    print(f"# contigs: {len(L)}\nTotal contig length: {sum(L)}\nLargest contig: {L[0] if L else 0}\nContig N50: {L[0] if L else 0}\nGC content %: 50.0")
+    sys.exit(0)
+
+if tool == "inspector.py":
+    g = lambda f: a[a.index(f) + 1]
+    if os.environ.get("MOCK_INSPECTOR_ARGS"): open(os.environ["MOCK_INSPECTOR_ARGS"], "a").write(" ".join(a) + "\n")
+    out = g("-o"); os.makedirs(out, exist_ok=True)
+    with open(os.path.join(out, "summary_statistics"), "w") as fo:
+        fo.write("Statics of contigs:\nNumber of contigs\t%d\nAssembly QV\t32.1\nRead to Contig alignment rate\t98.2\n" % len(list(fa_records(g("-c")))))
+    sys.exit(0)
+
+if tool == "busco":
+    g = lambda f: a[a.index(f) + 1]
+    if os.environ.get("MOCK_BUSCO_ARGS"): open(os.environ["MOCK_BUSCO_ARGS"], "a").write(" ".join(a) + "\n")
+    if os.environ.get("MOCK_BUSCO_FAIL"): sys.exit("mock busco: no internet")
+    lin = g("-l") if "-l" in a else "auto_odb10"
+    out = os.path.join(g("--out_path"), g("-o")); os.makedirs(out, exist_ok=True)
+    with open(os.path.join(out, f"short_summary.specific.{lin}.{g('-o')}.txt"), "w") as fo:
+        fo.write(f"# BUSCO version is: 6.0.0-mock\n# The lineage dataset is: {lin} (Creation date: 2024-01-08, number of genomes: 10, number of BUSCOs: 758)\n"
+                 "\t***** Results: *****\n\n\tC:96.0%[S:94.0%,D:2.0%],F:1.5%,M:2.5%,n:758\t\n")
+    sys.exit(0)
+
+if tool == "raxml-ng":
+    g = lambda f: a[a.index(f) + 1]
+    if os.environ.get("MOCK_RAXML_ARGS"): open(os.environ["MOCK_RAXML_ARGS"], "a").write(" ".join(a) + "\n")
+    if os.environ.get("MOCK_RAXML_FAIL"): sys.exit("mock raxml-ng: simulated failure")
+    if os.environ.get("MOCK_RAXML_NO_THREADS") and g("--threads") != "1": sys.exit("mock raxml-ng: this many threads not possible")
+    lines = open(g("--msa")).read().split("\n"); n = int(lines[0].split()[0]); names = [l.split()[0] for l in lines[1:1 + n]]
+    pre = g("--prefix")
+    sup = "91" if "--all" in a else ""; sup2 = "62" if "--all" in a else ""
+    inner = (",".join(f"{x}:0.04" for x in names[3:]) + f")" + sup2 + ":0.03") if len(names) > 4 else ""
+    if len(names) > 4: t = f"({names[0]}:0.1,{names[1]}:0.1,({names[2]}:0.05,({inner}){sup}:0.02);"
+    else: t = f"({names[0]}:0.1,{names[1]}:0.1,({','.join(x + ':0.05' for x in names[2:])}){sup}:0.02);"
+    open(pre + ".raxml.bestTree", "w").write(t.replace(")91", ")").replace(")62", ")") + "\n")
+    if "--all" in a: open(pre + ".raxml.support", "w").write(t + "\n")
+    open(pre + ".raxml.log", "w").write("mock raxml-ng\n")
+    sys.exit(0)
+
+if tool == "mb":
+    if not a:                                             # `echo "quit;" | mb`  -> version banner
+        print("MrBayes v3.2.7-mock"); sys.exit(0)
+    if os.environ.get("MOCK_MB_ARGS"): open(os.environ["MOCK_MB_ARGS"], "a").write(" ".join(a) + "\n")
+    if os.environ.get("MOCK_MB_FAIL"): sys.exit("mock mb: simulated failure")
+    txt = open(a[-1]).read()
+    m = re.search(r"matrix\s*(.*?)\s*;", txt, re.S | re.I); names = [l.split()[0] for l in m.group(1).split("\n") if l.strip()]
+    for kw in ("nst=6", "rates=equal", "relburnin=yes", "burninfrac", "ngen=", "nruns=", "nchains=", "samplefreq=", "sumt", "sump"):
+        if kw not in txt: sys.exit(f"mock mb: {kw} missing in the command block")
+    open(os.environ["MOCK_MB_ARGS"] + ".nex" if os.environ.get("MOCK_MB_ARGS") else os.devnull, "w").write(txt)
+    n = len(names)
+    tr = ",\n".join(f"      {i + 1} {x}" for i, x in enumerate(names))
+    ann = '[&prob=%s,prob_stddev=0.0,prob_range={0.9,1.0},prob(percent)="%d",prob+-sd="%d+-0"]'
+    leaves = [f"{i + 1}[&prob=1.00000000e+00,prob_stddev=0.0]:1.0e-01[&length_mean=1.0e-01]" for i in range(n)]
+    if n > 3:
+        t = f"[&U] ({leaves[0]},{leaves[1]},({','.join(leaves[2:])}){ann % ('9.70000000e-01', 97, 97)}:3.0e-02[&length_mean=3.0e-02]);"
+    else: t = f"[&U] ({','.join(leaves)});"
+    open("mrbayes.con.tre", "w").write(f"#NEXUS\n\nbegin trees;\n   translate\n{tr};\n   tree con_50_majrule = {t}\nend;\n")
+    asd = os.environ.get("MOCK_MB_ASDSF", "0.004")
+    print("MrBayes mock\n   Chain results:\n   Average standard deviation of split frequencies: 0.350000\n"
+          f"   Average standard deviation of split frequencies: {asd}\nAnalysis completed.")
+    sys.exit(0)
 
 if tool == "mocktool.py" and a[:1] == ["subject"]:      # mocktool.py subject ACC FROM TO [rc]
     sq = mock_subject(a[1])[int(a[2]) - 1:int(a[3])]

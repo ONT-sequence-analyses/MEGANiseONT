@@ -1,4 +1,4 @@
 tools/
-config/MEGANiseONT.conf
+config/ONTanalyzer.conf
 __pycache__/
 *.pyc

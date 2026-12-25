@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # MEGANiseONT installer - no root needed.
-# For EVERY program the pipelines use (samtools, NanoFilt, BLAST+, pod5, Dorado, Porechop, MEGAN):
-#   1. you give the path of an existing executable (--samtools-path, --blast-path, ... see --help)  -> it is used, nothing is installed
+# For EVERY program the pipeline uses (samtools, NanoFilt, BLAST+, pod5, Dorado, Porechop, MEGAN):
+#   1. you give the path of an existing executable (--samtools-path, ... see --help)  -> it is used, nothing is installed
 #   2. otherwise it is downloaded and installed here (conda env in tools/env for most; tools/<name>/ for the rest)
-#   3. the path that ends up being used is written to config/MEGANiseONT.conf (SAMTOOLS_BIN=..., BLASTN_BIN=..., ...)
+#   3. the path that ends up being used is written to config/MEGANiseONT.conf (SAMTOOLS_BIN=..., ...)
 # Also:
-#   * optionally downloads the NCBI NT BLAST database (MEGAN needs no mapping db: TaxIDs come from the BLAST database)
+#   * optionally downloads the NCBI NT BLAST database (--with-nt; MEGAN needs no mapping db: TaxIDs come from the BLAST database)
 #   * MEGANiseONT adds the conda env, Dorado's bin/ and every configured executable to PATH at run time - nothing to export by hand
 set -euo pipefail
 
@@ -16,10 +16,13 @@ DORADO_VERSION="2.1.1"
 MEGAN_VERSION="6.25.10"
 PORECHOP_VERSION="0.2.4"
 # versions used when a tool has to be downloaded and built here (conda normally provides them; see "other tools" below)
-BLAST_VERSION="2.16.0" SAMTOOLS_VERSION="1.21"
+BLAST_VERSION="2.16.0" SAMTOOLS_VERSION="1.21" FLYE_VERSION="2.9.5" MAFFT_VERSION="7.525" FASTME_VERSION="2.1.6.4" CDHIT_VERSION="4.8.1"
+MINIMAP2_VERSION="2.28" RAXMLNG_VERSION="1.2.2" MRBAYES_VERSION="3.2.7a"
 TOOL_KEYS=(samtools nanofilt blast pod5)
 declare -A UPATH=() TPATH=() SKIP=()     # UPATH: executable given by the user   TPATH: executable that will be used (-> config file)
-DO_ENV=1 DO_PORECHOP=1 DO_DORADO=1 DO_MEGAN=1 NT_DIR="" LINK_BIN="" DRY=0 INSTALL_MINIFORGE=0
+# programs this package does not use are never installed
+for _k in flye mafft fastme cdhit minimap2 raxmlng mrbayes quast gfastats inspector seqkit; do SKIP[$_k]=1; done
+DO_ENV=1 DO_PORECHOP=1 DO_DORADO=1 DO_MEGAN=1 DO_BUSCO=0 USER_BUSCO="" NT_DIR="" LINK_BIN="" DRY=0 INSTALL_MINIFORGE=0
 USER_DORADO="" USER_MEGAN="" USER_PORECHOP="" PORECHOP_TARBALL=""
 CONF_WRITTEN=0 PROBLEMS=()
 
@@ -33,10 +36,13 @@ Usage: ./install.sh [options]
 Every program is either one you already have (give its path) or it is downloaded and installed here.
 
 Use an existing program (no install; the path goes into config/MEGANiseONT.conf):
-  --samtools-path FILE    samtools                --nanofilt-path FILE   NanoFilt
-  --blast-path FILE|DIR   blastn, or the folder holding blastn + blastdbcmd (+ update_blastdb.pl)
-  --pod5-path FILE        pod5                    --dorado-path FILE     dorado
-  --porechop-path FILE    porechop                --megan-dir DIR        MEGAN folder (the one containing tools/blast2rma)
+  --samtools-path FILE     samtools
+  --nanofilt-path FILE     NanoFilt
+  --blast-path FILE|DIR    blastn, or the folder holding blastn + blastdbcmd (+ update_blastdb.pl)
+  --pod5-path FILE         pod5
+  --dorado-path FILE       dorado
+  --porechop-path FILE     porechop
+  --megan-dir DIR          MEGAN folder (the one containing tools/blast2rma)
   --skip-tool NAME        do not install NAME at all (samtools nanofilt blast pod5 dorado porechop megan; repeatable)
 
 Where things go:
@@ -50,7 +56,7 @@ Where things go:
 Versions (used when a tool is downloaded):
   --dorado-version X.Y.Z   (default: $DORADO_VERSION)       --megan-version X.Y.Z   (default: $MEGAN_VERSION)
   --porechop-version X.Y.Z (default: $PORECHOP_VERSION)      --porechop-tarball FILE  (offline: Porechop source saved from GitHub)
-  --blast-version $BLAST_VERSION  --samtools-version $SAMTOOLS_VERSION     (only used for tools that conda cannot provide)
+  --samtools-version $SAMTOOLS_VERSION  --blast-version $BLAST_VERSION     (only used for tools that conda cannot provide)
 
   --skip-dorado | --skip-megan | --skip-pod5 | --skip-porechop     (same as --skip-tool NAME)
   --dry-run               show what would be done
@@ -65,8 +71,6 @@ while [ $# -gt 0 ]; do
     --dorado-version) DORADO_VERSION="${2:?}"; shift 2;;
     --megan-version) MEGAN_VERSION="${2:?}"; shift 2;;
     --install-miniforge) INSTALL_MINIFORGE=1; shift;;
-    --with-mapping) warn "--with-mapping is obsolete: MEGAN no longer needs a mapping db (TaxIDs are read from the BLAST database)"; shift;;
-    --mapping-url|--mapping-db) warn "$1 is obsolete and ignored: MEGAN no longer needs a mapping db"; shift 2;;
     --samtools-path) UPATH[samtools]="$(readlink -m "${2:?}")"; shift 2;;
     --nanofilt-path) UPATH[nanofilt]="$(readlink -m "${2:?}")"; shift 2;;
     --blast-path)    UPATH[blast]="$(readlink -m "${2:?}")"; shift 2;;
@@ -119,6 +123,7 @@ try_fetch() {  # try_fetch URL DEST   (returns non-zero on failure, resumes part
 problem() { warn "$*"; PROBLEMS+=("$*"); }
 
 ENV_PREFIX=""
+BUSCO_ENV_PREFIX=""
 DORADO_DIR=""
 MEGAN_DIR=""
 PORECHOP_DIR=""
@@ -151,7 +156,7 @@ write_config() {
   [ -n "$ENV_PREFIX" ]        && block+="ENV_BIN=$ENV_PREFIX/bin"$'\n'
   # one line per tool: the executable that will be used (yours, the conda env's, or the one installed here)
   local k v bdir
-  for k in samtools nanofilt blast pod5; do
+  for k in "${TOOL_KEYS[@]}"; do
     v="${TPATH[$k]:-}"; [ -n "$v" ] || continue
     case "$k" in
       samtools) block+="SAMTOOLS_BIN=$v"$'\n';;
@@ -159,9 +164,23 @@ write_config() {
       blast)    bdir="$(dirname "$v")"; block+="BLASTN_BIN=$v"$'\n'
                 [ -x "$bdir/blastdbcmd" ] && block+="BLASTDBCMD_BIN=$bdir/blastdbcmd"$'\n'
                 [ -x "$bdir/update_blastdb.pl" ] && block+="UPDATE_BLASTDB_BIN=$bdir/update_blastdb.pl"$'\n';;
+      flye)     block+="FLYE_BIN=$v"$'\n';;
+      mafft)    block+="MAFFT_BIN=$v"$'\n';;
+      fastme)   block+="FASTME_BIN=$v"$'\n';;
+      cdhit)    block+="CDHIT_BIN=$v"$'\n';;
       pod5)     block+="POD5_BIN=$v"$'\n';;
+      minimap2) block+="MINIMAP2_BIN=$v"$'\n';;
+      raxmlng)  block+="RAXMLNG_BIN=$v"$'\n';;
+      mrbayes)  block+="MRBAYES_BIN=$v"$'\n';;
+      quast)    block+="QUAST_BIN=$v"$'\n';;
+      gfastats) block+="GFASTATS_BIN=$v"$'\n';;
+      inspector) block+="INSPECTOR_BIN=$v"$'\n';;
+      seqkit)   block+="SEQKIT_BIN=$v"$'\n';;
     esac
   done
+  # BUSCO: its own conda environment (BUSCO's dependencies conflict with the rest) or the executable you gave
+  if [ -n "$BUSCO_ENV_PREFIX" ] && [ -x "$BUSCO_ENV_PREFIX/bin/busco" ]; then block+="BUSCO_ENV_BIN=$BUSCO_ENV_PREFIX/bin"$'\n'
+  elif [ -n "$USER_BUSCO" ]; then block+="BUSCO_BIN=$USER_BUSCO"$'\n'; fi
   [ -n "$DORADO_BIN_PATH" ]   && block+="DORADO_BIN=$DORADO_BIN_PATH"$'\n'
   [ -n "$PORECHOP_BIN_PATH" ] && block+="PORECHOP_BIN=$PORECHOP_BIN_PATH"$'\n'
   [ -n "$MEGAN_HOME_FOUND" ]  && block+="MEGAN_DIR=$MEGAN_HOME_FOUND"$'\n'
@@ -180,10 +199,13 @@ write_config() {
     { printf '%s\n\n' "$block"; cat "$HERE/config/MEGANiseONT.conf.example"; } > "$CONF"
   fi
   info "wrote $CONF"
-  for k in samtools nanofilt blast pod5; do
+  for k in "${TOOL_KEYS[@]}"; do
     [ -n "${SKIP[$k]:-}" ] && continue
     [ -n "${TPATH[$k]:-}" ] && info "  $(printf '%-9s' "$k"): ${TPATH[$k]}" || info "  $(printf '%-9s' "$k"): NOT installed - rerun ./install.sh, or set its *_BIN in the config (see README)"
   done
+  if [ -n "$BUSCO_ENV_PREFIX" ] && [ -x "$BUSCO_ENV_PREFIX/bin/busco" ]; then info "  busco    : $BUSCO_ENV_PREFIX/bin/busco (own conda environment)"
+  elif [ -n "$USER_BUSCO" ]; then info "  busco    : $USER_BUSCO"
+  elif [ "$DO_BUSCO" = 1 ]; then info "  busco    : NOT installed - rerun ./install.sh (needs conda), or give --busco-path"; fi
   [ -n "$DORADO_BIN_PATH" ]  && info "  dorado : $DORADO_BIN_PATH" || info "  dorado : not found - set DORADO_BIN=/path/to/dorado in the config"
   [ -n "$PORECHOP_BIN_PATH" ] && info "  porechop: $PORECHOP_BIN_PATH" || info "  porechop: not installed here - cleanreads will use any 'porechop' in PATH (or set PORECHOP_BIN / USE_PORECHOP=0)"
   [ -n "$MEGAN_HOME_FOUND" ] && info "  MEGAN  : $MEGAN_HOME_FOUND (blast2rma: $MEGAN_HOME_FOUND/tools/blast2rma)" || info "  MEGAN  : not found - set MEGAN_DIR=/path/to/megan in the config"
@@ -206,11 +228,13 @@ mkdir -p "$PREFIX"
 INSTALL_RECORD="$PREFIX/.MEGANiseONT_install"
 record() { if [ "$DRY" = 0 ]; then grep -qxF "$1" "$INSTALL_RECORD" 2>/dev/null || echo "$1" >> "$INSTALL_RECORD"; fi; return 0; }
 record "bundle=$HERE"
-[ -z "$ENV_NAME" ] || record "env_name=$ENV_NAME"
+[ -z "$ENV_NAME" ] || { record "env_name=$ENV_NAME"; record "env_name=${ENV_NAME}_busco"; }
 info "tools will be placed in: $PREFIX"
 
 # ------------------------------------------------------------------ helpers for the tools
-tool_cmd() { case "$1" in samtools) echo samtools;; nanofilt) echo NanoFilt;; blast) echo blastn;; pod5) echo pod5;; esac; }
+tool_cmd() { case "$1" in samtools) echo samtools;; nanofilt) echo NanoFilt;; blast) echo blastn;; flye) echo flye;; mafft) echo mafft;;
+                          fastme) echo fastme;; cdhit) echo cd-hit-est;; pod5) echo pod5;; minimap2) echo minimap2;; raxmlng) echo raxml-ng;;
+                          mrbayes) echo mb;; quast) echo quast.py;; gfastats) echo gfastats;; inspector) echo inspector.py;; seqkit) echo seqkit;; esac; }
 want() { [ -z "${UPATH[$1]:-}" ] && [ -z "${SKIP[$1]:-}" ]; }   # does this tool still have to be installed?
 
 # check the executables the user gave
@@ -229,7 +253,7 @@ done
 ENV_PREFIX=""
 CONDA=""
 if [ "$DO_ENV" = 1 ]; then
-  say "Conda environment (python, and every tool below that you did not give a path for)"
+  say "Conda environment (python + matplotlib, and every tool below that you did not give a path for)"
   for c in mamba micromamba conda; do command -v "$c" >/dev/null 2>&1 && { CONDA="$(command -v "$c")"; break; }; done
   if [ -z "$CONDA" ] && [ -x "$PREFIX/miniforge3/bin/conda" ]; then CONDA="$PREFIX/miniforge3/bin/conda"; fi
   if [ -z "$CONDA" ]; then
@@ -276,10 +300,21 @@ if [ "$DO_ENV" = 1 ] && [ -n "$CONDA" ]; then
   export CONDA_CHANNEL_PRIORITY=strict      # faster, and avoids mixing conda-forge / bioconda builds
 
   # the environment holds python + matplotlib and only the tools you did not supply yourself
-  conda_pkgs=("python >=3.8" "pip" "curl")
+  conda_pkgs=("python >=3.8" "matplotlib" "pip" "curl")
   want samtools && conda_pkgs+=("samtools >=1.17")
   want nanofilt && conda_pkgs+=("nanofilt")
   want blast    && conda_pkgs+=("blast >=2.14")
+  want flye     && conda_pkgs+=("flye >=2.9")
+  want mafft    && conda_pkgs+=("mafft")
+  want fastme   && conda_pkgs+=("fastme")
+  want cdhit    && conda_pkgs+=("cd-hit")
+  want minimap2 && conda_pkgs+=("minimap2")
+  want raxmlng  && conda_pkgs+=("raxml-ng")
+  want mrbayes  && conda_pkgs+=("mrbayes")
+  want quast    && conda_pkgs+=("quast")
+  want gfastats && conda_pkgs+=("gfastats")
+  want inspector && conda_pkgs+=("inspector")
+  want seqkit   && conda_pkgs+=("seqkit")
   ENVFILE="$PREFIX/environment.generated.yml"
   if [ "$DRY" = 0 ]; then
     { echo "name: ${ENV_NAME:-MEGANiseONT}"; echo "channels:"; echo "  - conda-forge"; echo "  - bioconda"; echo "  - nodefaults"; echo "dependencies:"
@@ -305,6 +340,27 @@ if [ "$DO_ENV" = 1 ] && [ -n "$CONDA" ]; then
     else ENV_PREFIX="$("$CONDA" run -n "$ENV_NAME" bash -c 'echo "$CONDA_PREFIX"' 2>/dev/null | tail -1 || true)"; fi
     if [ -d "$ENV_PREFIX/bin" ] && [ -x "$ENV_PREFIX/bin/python" ]; then info "environment: $ENV_PREFIX"; else ENV_PREFIX=""; fi
   fi
+
+  # BUSCO gets an environment of its own: its dependencies (python, augustus, hmmer, ...) often conflict with the tools above
+  if [ "$DO_BUSCO" = 1 ]; then
+    say "BUSCO (own conda environment)"
+    BENVFILE="$PREFIX/environment.busco.generated.yml"
+    if [ "$DRY" = 0 ]; then { echo "name: ${ENV_NAME:+${ENV_NAME}_}busco"; echo "channels:"; echo "  - conda-forge"; echo "  - bioconda"; echo "  - nodefaults"; echo "dependencies:"; echo "  - busco"; } > "$BENVFILE"; fi
+    if [ -n "$ENV_NAME" ]; then BENV_ARGS=(-n "${ENV_NAME}_busco"); BENV_DIR=""; else BENV_DIR="$PREFIX/env_busco"; BENV_ARGS=(-p "$BENV_DIR"); fi
+    bexists=0
+    if [ -n "$BENV_DIR" ]; then [ -x "$BENV_DIR/bin/busco" ] && bexists=1
+    elif "$CONDA" env list 2>/dev/null | awk '{print $1}' | grep -qx "${ENV_NAME}_busco"; then bexists=1; fi
+    if [ "$bexists" = 1 ]; then info "BUSCO environment exists - updating"; bcmd=update; else info "creating the BUSCO environment (the BUSCO lineage datasets are downloaded by BUSCO at first use)"; bcmd=create; fi
+    if do_it "$CONDA" env "$bcmd" -y ${SOLVER_ARGS[@]+"${SOLVER_ARGS[@]}"} "${BENV_ARGS[@]}" -f "$BENVFILE"; then
+      if [ "$DRY" = 0 ]; then
+        if [ -n "$BENV_DIR" ]; then BUSCO_ENV_PREFIX="$BENV_DIR"
+        else BUSCO_ENV_PREFIX="$("$CONDA" run -n "${ENV_NAME}_busco" bash -c 'echo "$CONDA_PREFIX"' 2>/dev/null | tail -1 || true)"; fi
+        [ -x "$BUSCO_ENV_PREFIX/bin/busco" ] && info "busco: $BUSCO_ENV_PREFIX/bin/busco" || { BUSCO_ENV_PREFIX=""; problem "BUSCO environment was created but has no 'busco' - rerun ./install.sh or give --busco-path"; }
+      fi
+    else problem "BUSCO environment could not be created (see above) - GENOMise runs without BUSCO (--skip-busco), or give --busco-path /path/to/busco"; fi
+  fi
+else
+  if [ "$DO_BUSCO" = 1 ]; then problem "BUSCO needs conda (its dependencies are installed with it) - rerun with --install-miniforge, or give --busco-path /path/to/busco, or use GENOMise --skip-busco"; fi
 fi
 
 # ------------------------------------------------------------------ the other tools: yours, from conda, or downloaded
@@ -328,6 +384,46 @@ fb_pip() {       # fb_pip KEY PIP-PACKAGE COMMAND
 }
 fb_pod5()     { fb_pip pod5 pod5 pod5; }
 fb_nanofilt() { fb_pip nanofilt NanoFilt NanoFilt; }
+fb_quast()    { fb_pip quast quast quast.py; }
+fb_gfastats() { problem "gfastats: not available from conda here and no download rule - conda install -c bioconda gfastats, or give --gfastats-path (GENOMise runs without it: --skip-gfastats)"; return 1; }
+fb_seqkit() { problem "seqkit: not available from conda here - conda install -c bioconda seqkit (https://bioinf.shenwei.me/seqkit/), or give --seqkit-path (needed only by GENOMise --contam-fasta)"; return 1; }
+fb_inspector() { problem "inspector.py: not available from conda here - conda install -c bioconda inspector (https://github.com/ChongLab/Inspector), or give --inspector-path (GENOMise: --skip-inspector)"; return 1; }
+fb_minimap2() {  # precompiled binary from the minimap2 release page
+  local d="$PREFIX/minimap2-$MINIMAP2_VERSION" tb="$PREFIX/minimap2-$MINIMAP2_VERSION.tar.bz2"
+  if [ ! -x "$d/minimap2" ]; then
+    [ "$ARCH" = x86_64 ] || { problem "minimap2: the download is for x86_64 only - give --minimap2-path"; return 1; }
+    try_fetch "https://github.com/lh3/minimap2/releases/download/v$MINIMAP2_VERSION/minimap2-${MINIMAP2_VERSION}_x64-linux.tar.bz2" "$tb" \
+      || { problem "minimap2 download failed - check --minimap2-version or give --minimap2-path"; return 1; }
+    rm -rf "$d"; unpack "$tb" "$d" || { problem "minimap2 unpack failed - give --minimap2-path"; return 1; }; rm -f "$tb"
+  fi
+  TPATH[minimap2]="$d/minimap2"
+}
+fb_raxmlng() {   # precompiled binary from the RAxML-NG release page
+  local d="$PREFIX/raxml-ng-$RAXMLNG_VERSION" zp="$PREFIX/raxml-ng-$RAXMLNG_VERSION.zip"
+  if [ ! -x "$d/raxml-ng" ]; then
+    [ "$ARCH" = x86_64 ] || { problem "raxml-ng: the download is for x86_64 only - give --raxml-ng-path"; return 1; }
+    try_fetch "https://github.com/amkozlov/raxml-ng/releases/download/$RAXMLNG_VERSION/raxml-ng_v${RAXMLNG_VERSION}_linux_x86_64.zip" "$zp" \
+      || { problem "RAxML-NG download failed - check --raxml-ng-version or give --raxml-ng-path"; return 1; }
+    rm -rf "$d"; mkdir -p "$d"
+    python3 -m zipfile -e "$zp" "$d" >/dev/null 2>&1 || { problem "RAxML-NG unzip failed - give --raxml-ng-path"; return 1; }
+    chmod +x "$d/raxml-ng" 2>/dev/null || true; rm -f "$zp"
+  fi
+  [ -x "$d/raxml-ng" ] || { problem "RAxML-NG: no raxml-ng in the downloaded archive - give --raxml-ng-path"; return 1; }
+  TPATH[raxmlng]="$d/raxml-ng"
+}
+fb_mrbayes() {   # built from source (without BEAGLE / MPI)
+  local d="$PREFIX/mrbayes-$MRBAYES_VERSION" tb="$PREFIX/mrbayes-$MRBAYES_VERSION.tar.gz" src
+  if [ ! -x "$d/bin/mb" ]; then
+    need_cc MrBayes mrbayes || return 1
+    try_fetch "https://github.com/NBISweden/MrBayes/archive/refs/tags/v$MRBAYES_VERSION.tar.gz" "$tb" \
+      || { problem "MrBayes download failed - check --mrbayes-version or give --mrbayes-path"; return 1; }
+    src="$d.src"; rm -rf "$src" "$d"; unpack "$tb" "$src" || { problem "MrBayes unpack failed"; return 1; }
+    if ( cd "$src/src" && { [ -x ./configure ] || autoconf; } && ./configure --with-beagle=no --enable-mpi=no --prefix="$d" && make -j"$(nproc 2>/dev/null || echo 2)" ) >"$PREFIX/build_mrbayes.log" 2>&1 \
+       && mkdir -p "$d/bin" && cp "$src/src/mb" "$d/bin/mb"; then rm -rf "$src" "$tb"
+    else tail -5 "$PREFIX/build_mrbayes.log" >&2; problem "MrBayes build failed (log: $PREFIX/build_mrbayes.log; needs autoconf, make, g++) - install it with conda (bioconda mrbayes) or give --mrbayes-path"; return 1; fi
+  fi
+  TPATH[mrbayes]="$d/bin/mb"
+}
 fb_blast() {     # precompiled binaries from NCBI
   local d="$PREFIX/ncbi-blast-$BLAST_VERSION" tb="$PREFIX/ncbi-blast-$BLAST_VERSION.tar.gz"
   if [ ! -x "$d/bin/blastn" ]; then
@@ -350,6 +446,66 @@ fb_samtools() {
     else tail -5 "$PREFIX/build_samtools.log" >&2; problem "samtools build failed (log: $PREFIX/build_samtools.log; it needs the zlib development files: apt install zlib1g-dev / yum install zlib-devel) - or give --samtools-path"; return 1; fi
   fi
   TPATH[samtools]="$d/bin/samtools"
+}
+fb_cdhit() {
+  local d="$PREFIX/cd-hit-$CDHIT_VERSION" tb="$PREFIX/cd-hit-$CDHIT_VERSION.tar.gz" src got=0 u
+  if [ ! -x "$d/bin/cd-hit-est" ]; then
+    need_cc CD-HIT cdhit || return 1
+    for u in "https://github.com/weizhongli/cdhit/releases/download/V$CDHIT_VERSION/cd-hit-v$CDHIT_VERSION-2019-0228.tar.gz" \
+             "https://github.com/weizhongli/cdhit/archive/refs/tags/V$CDHIT_VERSION.tar.gz"; do
+      try_fetch "$u" "$tb" && { got=1; break; }
+    done
+    [ "$got" = 1 ] || { problem "CD-HIT download failed - give --cdhit-path"; return 1; }
+    src="$d.src"; rm -rf "$src" "$d"; unpack "$tb" "$src" || { problem "CD-HIT unpack failed"; return 1; }
+    if ( cd "$src" && make ) >"$PREFIX/build_cd-hit.log" 2>&1 && mkdir -p "$d/bin" && cp "$src/cd-hit-est" "$src/cd-hit" "$d/bin/"; then rm -rf "$src" "$tb"
+    else tail -5 "$PREFIX/build_cd-hit.log" >&2; problem "CD-HIT build failed (log: $PREFIX/build_cd-hit.log) - give --cdhit-path"; return 1; fi
+  fi
+  TPATH[cdhit]="$d/bin/cd-hit-est"
+}
+fb_mafft() {
+  local d="$PREFIX/mafft-$MAFFT_VERSION" tb="$PREFIX/mafft-$MAFFT_VERSION.tgz" src
+  if [ ! -x "$d/bin/mafft" ]; then
+    need_cc MAFFT mafft || return 1
+    try_fetch "https://mafft.cbrc.jp/alignment/software/mafft-$MAFFT_VERSION-without-extensions-src.tgz" "$tb" \
+      || { problem "MAFFT download failed - check --mafft-version (https://mafft.cbrc.jp/alignment/software/source.html) or give --mafft-path"; return 1; }
+    src="$d.src"; rm -rf "$src" "$d"; unpack "$tb" "$src" || { problem "MAFFT unpack failed"; return 1; }
+    if ( cd "$src/core" && make clean && make PREFIX="$d" && make PREFIX="$d" install ) >"$PREFIX/build_mafft.log" 2>&1; then rm -rf "$src" "$tb"
+    else tail -5 "$PREFIX/build_mafft.log" >&2; problem "MAFFT build failed (log: $PREFIX/build_mafft.log) - give --mafft-path"; return 1; fi
+  fi
+  TPATH[mafft]="$d/bin/mafft"
+}
+fb_fastme() {    # best effort: FastME moved to GitLab; if this fails use conda (bioconda) or --fastme-path
+  local d="$PREFIX/fastme-$FASTME_VERSION" tb="$PREFIX/fastme-$FASTME_VERSION.tar.gz" src got=0 u
+  if [ ! -x "$d/bin/fastme" ]; then
+    need_cc FastME fastme || return 1
+    for u in "https://gite.lirmm.fr/atgc/FastME/-/archive/v$FASTME_VERSION/FastME-v$FASTME_VERSION.tar.gz" \
+             "https://gite.lirmm.fr/atgc/FastME/-/archive/$FASTME_VERSION/FastME-$FASTME_VERSION.tar.gz" \
+             "http://www.atgc-montpellier.fr/download/sources/fastme/fastme-$FASTME_VERSION.tar.gz"; do
+      try_fetch "$u" "$tb" && { got=1; break; }
+    done
+    [ "$got" = 1 ] || { problem "FastME download failed - get it from http://www.atgc-montpellier.fr/fastme/ (or: conda install -c bioconda fastme) and give --fastme-path"; return 1; }
+    src="$d.src"; rm -rf "$src" "$d"; unpack "$tb" "$src" || { problem "FastME unpack failed"; return 1; }
+    if ( cd "$src" && { [ -x ./configure ] || autoreconf -fi; } && ./configure --prefix="$d" && make && make install ) >"$PREFIX/build_fastme.log" 2>&1; then rm -rf "$src" "$tb"
+    else tail -5 "$PREFIX/build_fastme.log" >&2; problem "FastME build failed (log: $PREFIX/build_fastme.log) - install it with conda (bioconda) or give --fastme-path"; return 1; fi
+  fi
+  TPATH[fastme]="$d/bin/fastme"
+}
+fb_flye() {      # built in place (make) and started through a small launcher, like Porechop
+  local d="$PREFIX/Flye-$FLYE_VERSION" tb="$PREFIX/Flye-$FLYE_VERSION.tar.gz"
+  if [ ! -x "$d/.launcher/flye" ]; then
+    need_cc Flye flye || return 1
+    command -v python3 >/dev/null 2>&1 || { problem "Flye needs python3 - give --flye-path"; return 1; }
+    try_fetch "https://github.com/mikolmogorov/Flye/archive/refs/tags/$FLYE_VERSION.tar.gz" "$tb" \
+      || { problem "Flye download failed - check --flye-version or give --flye-path"; return 1; }
+    rm -rf "$d"; unpack "$tb" "$d" || { problem "Flye unpack failed"; return 1; }
+    if ( cd "$d" && make -j"$(nproc 2>/dev/null || echo 2)" ) >"$PREFIX/build_flye.log" 2>&1; then
+      mkdir -p "$d/.launcher"
+      printf '#!/usr/bin/env bash\nexec "${FLYE_PYTHON:-python3}" "%s/bin/flye" "$@"\n' "$d" > "$d/.launcher/flye"; chmod +x "$d/.launcher/flye"
+      rm -f "$tb"
+    else tail -5 "$PREFIX/build_flye.log" >&2; problem "Flye build failed (log: $PREFIX/build_flye.log; it needs python3, make, g++ and zlib-dev) - or give --flye-path"; return 1; fi
+  fi
+  if ! "$d/.launcher/flye" --version >/dev/null 2>&1; then problem "Flye was built but does not start ($d/.launcher/flye --version) - give --flye-path"; return 1; fi
+  TPATH[flye]="$d/.launcher/flye"
 }
 
 resolve_tool() {  # resolve_tool KEY  ->  TPATH[KEY]
@@ -480,5 +636,5 @@ info "1. Edit $CONF and set:"
 [ -n "$BLAST_DB" ]   || info "     BLAST_DB=/path/to/nt                      (local NCBI NT; or rerun with --with-nt DIR)"
 info "     (KIT_NAME can also be given per run with --kit; MIN_Q, MIN_LEN, BLAST_THREADS ... are optional)"
 info "2. Check the installation:   $HERE/bin/MEGANiseONT check"
-info "3. Run:                      $HERE/bin/MEGANiseONT basecalling-cleanreads-meganise -i /path/to/pod5 -o /path/to/results --kit SQK-NBD114-24 --blast-db /path/to/nt"
+info "3. Run:                      $HERE/bin/MEGANiseONT basecalling-cleanreads-MEGANise -i /path/to/pod5 -o /path/to/results --kit SQK-NBD114-24 --blast-db /path/to/nt"
 if [ "$DRY" = 0 ]; then "$HERE/bin/MEGANiseONT" check || true; fi

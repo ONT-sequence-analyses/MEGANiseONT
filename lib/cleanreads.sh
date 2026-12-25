@@ -8,10 +8,11 @@
 #                 unclassified*, *_fail and *_skip are ignored
 #      KIT_NAME, MULTIPLEXED (yes|no)
 # out: $CLEAN_DIR/fastq/<sample>.clean.fastq      clean reads, headers renamed <sample>-001, -002 ...
-#      $CLEAN_DIR/fasta/<BCnn|sample>.fasta        ALL clean reads as FASTA (input of meganise)
+#      $CLEAN_DIR/fasta/<BCnn|sample>.fasta        ALL clean reads as FASTA (input of the BLAST step of MEGANise / TrEase)
 #      $CLEAN_DIR/cleanreads_report.tsv / .html    reads and bases left after every step
 #      $CLEAN_DIR/sample_map.tsv, skipped_samples.txt, work/
 #
+# read quality (mean_read_Q, median_read_Q) is error-probability based: Q = -10 log10(mean error probability), never a mean of Phred values.
 # steps, per sample:
 #   1. remove the simplex reads that contributed to a duplex read   (dx:i:-1)
 #   2. multiplexed data:  dorado demux --kit-name KIT  again on this barcode's reads (trims barcodes + adapters)
@@ -82,16 +83,24 @@ add_sample() {  # add_sample <label> <source-description> <file>...
 }
 
 IN_ABS="$(cd "$(dirname "$CLEAN_IN")" && pwd)/$(basename "$CLEAN_IN")"
+# NO_SUBDIRS=1  : the folder is one analysis unit made by bin/MEGANiseONT - only the files directly in it count
+# FOLDER_AS_SAMPLE=1: that unit is a folder below the input folder (e.g. barcode01/): all its files are ONE sample, named after the folder
+# FLAT=1 + POOL=1  : every reads file of the folder and of all folders below it = ONE sample
 if [ -f "$IN_ABS" ]; then
   is_reads_file "$IN_ABS" || die "unsupported input file '$IN_ABS' (need .bam, .fastq, .fq, .fastq.gz or .fq.gz)"
   add_sample "$(label_of "$IN_ABS")" "$(basename "$IN_ABS")" "$IN_ABS"
+elif [ "${FLAT:-0}" = 1 ] && [ "${POOL:-0}" = 1 ]; then
+  allf=()
+  while IFS= read -r -d '' f; do allf+=("$f"); done < <(find "$IN_ABS" \( -name '.*' -o -name '*_fail' -o -name '*_skip' -o -name 'unclassified*' -o -name 'exExSimplex_*' \) -prune -o -type f \( -name '*.bam' -o -name '*.fastq' -o -name '*.fq' -o -name '*.fastq.gz' -o -name '*.fq.gz' \) -print0 | sort -z)
+  if [ ${#allf[@]} -gt 0 ]; then add_sample "$(safe "$(basename "$IN_ABS")")" "$(basename "$IN_ABS")/ (--flat --pool: ${#allf[@]} files, all folders)" "${allf[@]}"; fi
 else
   loose=()
   for f in "$IN_ABS"/*; do
     [ -f "$f" ] && is_reads_file "$f" && ! skipped_name "$(basename "$f")" && loose+=("$f")
   done
   if [ ${#loose[@]} -gt 0 ]; then
-    if [ "${CLEAN_POOL:-0}" = 1 ]; then add_sample "$(safe "$(basename "$IN_ABS")")" "$(basename "$IN_ABS")/ (${#loose[@]} files)" "${loose[@]}"
+    if [ "${FOLDER_AS_SAMPLE:-0}" = 1 ]; then add_sample "$(safe "$(basename "$IN_ABS")")" "$(basename "$IN_ABS")/ (${#loose[@]} file$([ ${#loose[@]} -gt 1 ] && echo s))" "${loose[@]}"
+    elif [ "${CLEAN_POOL:-0}" = 1 ]; then add_sample "$(safe "$(basename "$IN_ABS")")" "$(basename "$IN_ABS")/ (${#loose[@]} files)" "${loose[@]}"
     else for f in "${loose[@]}"; do add_sample "$(label_of "$f")" "$(basename "$f")" "$f"; done; fi
   fi
   while IFS= read -r -d '' d; do
@@ -105,7 +114,7 @@ else
     lab="$(safe "$(basename "$d")")"
     if [ -n "${label_seen[$lab]:-}" ] && [ "$(dirname "$rel")" != . ]; then lab="$(safe "$(basename "$(dirname "$rel")")_$(basename "$d")")"; fi
     add_sample "$lab" "$rel/ (${#files[@]} file$([ ${#files[@]} -gt 1 ] && echo s))" "${files[@]}"
-  done < <(find "$IN_ABS" -mindepth 1 -type d -print0 | sort -z)
+  done < <([ "${NO_SUBDIRS:-0}" = 1 ] || find "$IN_ABS" -mindepth 1 -type d -print0 | sort -z)
 fi
 [ ${#S_LABEL[@]} -gt 0 ] || die "no samples found in $CLEAN_IN - expected .bam/.fastq/.fq(.gz) files, or folders (also nested) that contain them; unclassified*, *_fail and *_skip are ignored"
 log "found ${#S_LABEL[@]} sample(s):"
@@ -129,10 +138,13 @@ count_bam() { samtools view "$1" | awk '{n++; b+=length($10)} END{print n+0, b+0
 count_fq()  { awk 'NR%4==2{n++; b+=length($0)} END{print n+0, b+0}' "$1"; }
 bc_num()    { printf '%s' "$1" | sed -n 's/.*barcode0*\([0-9][0-9]*\).*/\1/p' | head -1; }
 STEPS=""
-step() {  # step <name> <file>      records reads/bases of the file after this step
-  local r b
-  case "$2" in *.bam) read -r r b < <(count_bam "$2");; *) read -r r b < <(count_fq "$2");; esac
-  printf '%s\t%s\t%s\t%s\n' "$S_CUR" "$1" "$r" "$b" >> "$STEPS"
+step() {  # step <name> <file>      records reads, bases, N50, mean read Q and median read Q (error-probability based) after this step
+  local r b n5 mq md
+  case "$2" in
+    *.bam) read -r r b n5 mq md < <(samtools view "$2" | python3 -I "$LIB/stats.py" quick - --sam);;
+    *)     read -r r b n5 mq md < <(python3 -I "$LIB/stats.py" quick "$2");;
+  esac
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$S_CUR" "$1" "$r" "$b" "$n5" "$mq" "$md" >> "$STEPS"
   printf '%s' "$r"
 }
 
@@ -259,7 +271,7 @@ process_sample() {  # process_sample <label> <source-description> <file list, ne
   fi
   n_ok=$((n_ok + 1))
 
-  # ---- FASTA: all clean reads (the subset for BLAST is made by meganise) -------------------------
+  # ---- FASTA: all clean reads (subsets are made by the BLAST step of MEGANise / TrEase) -------------------------
   if [ -s "$FASTA_OUT/$F.fasta" ] && [ "$FORCE" != 1 ]; then
     log "[$S] fasta/$F.fasta already exists - keeping"
   else
@@ -279,11 +291,11 @@ cd "$CLEAN_DIR"
 : > work/all_steps.tsv
 for l in "${S_LABEL[@]}"; do [ -f "work/$l.steps.tsv" ] && cat "work/$l.steps.tsv" >> work/all_steps.tsv; done
 awk 'BEGIN{FS=OFS="\t"
-    print "sample","step","reads","bases","pct_reads_of_input","pct_reads_of_previous_step","pct_bases_of_input","mean_read_length"}
+    print "sample","step","reads","bases","pct_reads_of_input","pct_reads_of_previous_step","pct_bases_of_input","mean_read_length","N50","mean_read_Q","median_read_Q"}
   { if($1!=cur){cur=$1; r0=$3; b0=$4; pr=$3; pb=$4}
     pri=(r0>0)?sprintf("%.2f",100*$3/r0):"NA"; prp=(pr>0)?sprintf("%.2f",100*$3/pr):"NA"; pbi=(b0>0)?sprintf("%.2f",100*$4/b0):"NA"
     ml=($3>0)?sprintf("%.0f",$4/$3):"NA"
-    print $1,$2,$3,$4,pri,prp,pbi,ml; pr=$3; pb=$4 }' work/all_steps.tsv > cleanreads_report.tsv
+    print $1,$2,$3,$4,pri,prp,pbi,ml,$5,$6,$7; pr=$3; pb=$4 }' work/all_steps.tsv > cleanreads_report.tsv
 awk -F'\t' 'BEGIN{
     print "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>MEGANiseONT cleanreads report</title>"
     print "<style>body{font-family:sans-serif;margin:2em}table{border-collapse:collapse}td,th{border:1px solid #bbb;padding:3px 9px;text-align:right}th{background:#eee}td:first-child,td:nth-child(2),th:first-child,th:nth-child(2){text-align:left}tr.in td{border-top:2px solid #444}</style></head><body>"

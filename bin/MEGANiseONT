@@ -1,119 +1,69 @@
 #!/usr/bin/env bash
-# MEGANiseONT - ONT pod5 -> basecalling -> cleanreads -> meganise (BLAST -> MEGAN .rma6)
+# MEGANiseONT - ONT pod5 -> basecalling -> cleanreads -> MEGANise (BLAST -> MEGAN .rma6)
 set -euo pipefail
 
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
-export MEGANISEONT_HOME="$(cd "$(dirname "$SELF")/.." && pwd)"
+export ONTANALYZER_HOME="$(cd "$(dirname "$SELF")/.." && pwd)"
 # shellcheck disable=SC1091
-. "$MEGANISEONT_HOME/lib/common.sh"
+. "$ONTANALYZER_HOME/lib/common.sh"
 # shellcheck disable=SC1091
-. "$MEGANISEONT_HOME/lib/check.sh"
-VERSION="$(cat "$MEGANISEONT_HOME/VERSION" 2>/dev/null || echo dev)"
+. "$ONTANALYZER_HOME/lib/check.sh"
+# shellcheck disable=SC1091
+. "$ONTANALYZER_HOME/lib/help.sh"
+VERSION="$(cat "$ONTANALYZER_HOME/VERSION" 2>/dev/null || echo dev)"
+ORIG_CMDLINE="$*"
 
-MODULES="basecalling cleanreads meganise"
-W_FULL="basecalling-cleanreads-meganise"
-W_CLEAN="cleanreads-meganise"
+# MODULES are the internal steps: the user-facing module MEGANise = the BLAST search (blast.sh) + the MEGAN import (MEGANise.sh)
+MODULES="basecalling cleanreads blast MEGANise"
+W_FULL="basecalling-cleanreads-MEGANise"
+W_CLEAN="cleanreads-MEGANise"
+W_BC="basecalling-cleanreads"                     # = the stand-alone package ONT2cleanDuplex
 
-usage() {
-cat <<EOF
-MEGANiseONT $VERSION - nanopore pod5 data -> MEGAN, three modules that run alone or chained
-
-MODULES (each can be run on its own)
-  basecalling   pod5 folder -> duplex BAM per barcode (or for the whole run) + duplex count table
-                  multiplexing kit : dorado basecaller --kit-name -> dorado demux -> pod5 subset per barcode -> dorado duplex
-                  other kits       : dorado duplex on the whole run
-  cleanreads    duplex BAM/FASTQ -> clean FASTQ + FASTA + report of the reads left after every step
-                  remove simplex reads that contributed to duplex reads -> dorado demux again (multiplexed) or
-                  dorado trim --no-trim-primers (not multiplexed) -> porechop -> NanoFilt (avg Q, length, GC) -> rename
-  meganise      reads (FASTA/FASTQ) -> BLAST XML -> MEGAN .rma6 + taxonomy summary per sample
-                  a RANDOM 10 % of the reads is used by default (change it, or use all reads: see below)
-                  blastn against a local database (e.g. NT) -> acc2taxid.tsv (TaxIDs read from that database) ->
-                  blast2rma -s2t acc2taxid.tsv -> rma2info -m -c2c Taxonomy -n true -s > <sample>.summary.txt
-
-PIPELINES (modules chained; the output of one is the input of the next)
-    $W_FULL    pod5 folder -> duplex BAMs -> clean reads -> .rma6    ('all' is an alias)
-    $W_CLEAN                 duplex BAM/FASTQ -> clean reads -> .rma6
-  Run one as:  MEGANiseONT <pipeline> -i INPUT -o OUTDIR ...        (-i = input of the FIRST module)
-
-OTHER COMMANDS
-  check [module|pipeline]   verify tools, GPU, databases    (default: everything)
-  workflows                 list the pipelines
-  version
-
-OPTIONS
-  -i, --input PATH      (aliases: --pod5 --bam --fastq --fasta) input of the first module:
-                          basecalling  pod5 folder. A folder with nested folders is searched: EVERY folder that holds
-                                       .pod5 files is analysed separately and its result goes to OUTDIR/<path below -i>/
-                          cleanreads   one BAM/FASTQ file (= 1 sample); a folder with BAM/FASTQ files (1 sample per
-                                       file); or a folder with sub-folders, nested too (1 sample per sub-folder;
-                                       unclassified*, *_fail, *_skip are left out)
-                          meganise     one FASTA/FASTQ file, or a folder of them (1 sample per file)
-                        Without -i a single module takes the output of the previous module from -o OUTDIR.
-  -o, --outdir DIR      output folder; creates 01_basecalling 02_cleanreads 03_meganise logs
-  -n, --name NAME       run name used in file names (default: name of the output folder)
-  -c, --config FILE     config file (default: ./MEGANiseONT.conf, ~/.config/MEGANiseONT/, <bundle>/config/MEGANiseONT.conf)
-  -t, --threads N       threads
-      --kit NAME        sequencing kit, e.g. SQK-NBD114-24   (basecalling, cleanreads; or KIT_NAME in the config)
-      --multiplexed yes|no   override the kit lookup. A kit that is not in the built-in list makes MEGANiseONT ask.
-      --blast-db PATH   BLAST database, e.g. /db/nt                  (meganise)
-      --blast-threads N blastn threads (default 4)                   (meganise)
-      --min-q N         minimum average read Q    (default 20)       (cleanreads)
-      --min-len N       minimum read length       (default 1000)     (cleanreads)
-      Which reads meganise uses. Default: a RANDOM 10 %. Use at most ONE of:
-      --random-percent N   a random N % of the reads            (FASTA or FASTQ)   --seed N  (default 1)
-      --longest-percent N  the longest N % of the reads         (FASTA or FASTQ)
-      --best-q-percent N   the best N % by mean read quality    (FASTQ input only)
-      --all-reads          every read (no subset)
-      --model NAME      dorado model: sup (default), hac, fast or a path
-      --keep-intermediate  basecalling: keep simplex calls, demux BAMs and pod5 subsets
-      --include-unclassified  basecalling: also run duplex on the unclassified reads
-      --set KEY=VALUE   override any config setting, e.g. --set MEGAN_READS=short
-      --force           redo work even if outputs already exist
-      --dry-run         show what would be run, change nothing
-  -h, --help
-
-EXAMPLES
-  MEGANiseONT check
-  MEGANiseONT $W_FULL -i /data/run1/pod5 -o /data/results/run1 --kit SQK-NBD114-24 --blast-db /db/nt
-  MEGANiseONT $W_CLEAN -i /data/run1/duplex_bams -o /data/results/run1 --kit SQK-NBD114-24 --blast-db /db/nt
-  MEGANiseONT basecalling -i /data/run1/pod5 -o /data/results/run1 --kit SQK-LSK114
-  MEGANiseONT cleanreads  -i /data/run1/duplex_bams -o /data/results/run1 --kit SQK-NBD114-24
-  MEGANiseONT meganise    -i /data/fasta -o /data/results/run1 --blast-db /db/nt                 (random 10 %)
-  MEGANiseONT meganise    -i /data/clean.fastq --best-q-percent 20 --blast-db /db/nt -o /data/results/run1
-  MEGANiseONT meganise    -i /data/fasta --all-reads --blast-db /db/nt -o /data/results/run1
-EOF
-}
+# the help texts (--help / -h, per module and per workflow) are in lib/help.sh
+usage() { help_main; }
 
 # canonical, case-insensitive names
 canon() {
   case "${1,,}" in
-    basecalling) echo basecalling;; cleanreads) echo cleanreads;; meganise) echo meganise;;
-    all|"${W_FULL,,}") echo "$W_FULL";; "${W_CLEAN,,}") echo "$W_CLEAN";;
-    check|workflows|workflow|version|--version|help|-h|--help) echo "${1,,}";;
+    basecalling) echo basecalling;; cleanreads) echo cleanreads;; meganise) echo MEGANise;;
+    all|meganiseont|"${W_FULL,,}") echo "$W_FULL";; "${W_CLEAN,,}") echo "$W_CLEAN";; "${W_BC,,}") echo "$W_BC";;
+    check|report|workflows|workflow|version|--version|help|-h|--help|--help-all|help-all) echo "${1,,}";;
     *) echo "";;
   esac
 }
 workflow_chain() {
   case "$1" in
-    "$W_FULL")  echo "basecalling cleanreads meganise";;
-    "$W_CLEAN") echo "cleanreads meganise";;
+    "$W_FULL")  echo "basecalling cleanreads blast MEGANise";;
+    "$W_CLEAN") echo "cleanreads blast MEGANise";;
+    "$W_BC")    echo "basecalling cleanreads";;
     *) echo "";;
   esac
 }
+
+# --option=value  ->  --option value
+_args=()
+for _a in "$@"; do
+  case "$_a" in --*=*) _args+=("${_a%%=*}" "${_a#*=}");; *) _args+=("$_a");; esac
+done
+set -- "${_args[@]+"${_args[@]}"}"
 
 [ $# -ge 1 ] || { usage; exit 1; }
 CMD="$(canon "$1")"; [ -n "$CMD" ] || { echo "unknown command: $1" >&2; usage; exit 1; }
 shift
 WF=""
 case "$CMD" in
-  -h|--help|help) usage; exit 0;;
+  -h|--help|help) if [ $# -ge 1 ] && [ -n "$(canon "$1")" ]; then help_topic "$(canon "$1")"; else help_main; fi; exit 0;;
+  --help-all|help-all) help_all; exit 0;;
   version|--version) echo "MEGANiseONT $VERSION"; exit 0;;
-  workflows) printf '%s\n' "$W_FULL" "$W_CLEAN"; exit 0;;
-  workflow) [ $# -ge 1 ] || die "usage: MEGANiseONT workflow <name> ...   (names: MEGANiseONT workflows)"
+  workflows) case "${1:-}" in -h|--help) help_topic workflows; exit 0;; esac
+             printf '%-36s %s
+' "$W_FULL" "pod5 folder -> clean reads -> .rma6 files   (also: all)" "$W_CLEAN" "duplex BAM/FASTQ -> clean reads -> .rma6 files" "$W_BC" "pod5 folder -> duplex BAMs -> clean reads (stops before MEGANise)"; exit 0;;
+  workflow) case "${1:-}" in -h|--help) help_topic workflows; exit 0;; esac
+            [ $# -ge 1 ] || die "usage: MEGANiseONT workflow <name> ...   (names: MEGANiseONT workflows)"
             WF="$(canon "$1")"; shift
             [ -n "$(workflow_chain "$WF")" ] || die "unknown workflow (see: MEGANiseONT workflows)"
             CMD=workflow;;
-  check) ;;
+  check|report) ;;
 esac
 if [ -n "$(workflow_chain "$CMD")" ]; then WF="$CMD"; CMD=workflow; fi
 if [ "$CMD" = workflow ]; then CHAIN="$(workflow_chain "$WF")"
@@ -121,47 +71,50 @@ elif [ "$CMD" = check ]; then
   CHAIN="$MODULES"
   if [ $# -ge 1 ] && [[ "$1" != -* ]]; then
     c="$(canon "$1")"
-    if [[ " $MODULES " == *" $c "* ]]; then CHAIN="$c"
+    if [ "$c" = MEGANise ]; then CHAIN="blast MEGANise"
+    elif [[ " $MODULES " == *" $c "* ]]; then CHAIN="$c"
     elif [ -n "$(workflow_chain "$c")" ]; then CHAIN="$(workflow_chain "$c")"
     else die "check: unknown module/workflow '$1'"; fi
     shift
   fi
+elif [ "$CMD" = report ]; then CHAIN="$MODULES"
+elif [ "$CMD" = MEGANise ]; then CHAIN="blast MEGANise"      # refined below once the input is known (XML input: import only)
 else CHAIN="$CMD"; fi
 
-# accept --option=value as well as --option value
-_args=()
-for _a in "$@"; do
-  case "$_a" in --*=*) _args+=("${_a%%=*}" "${_a#*=}");; *) _args+=("$_a");; esac
-done
-set -- "${_args[@]+"${_args[@]}"}"
-
-INPUT="" OUTDIR="" NAME="" CONFIG="" DRY_RUN=0 ALL_READS=0
+REST_ARGS=("$@")
+INPUT="" OUTDIR="" NAME="" CONFIG="" FASTA_DIR="" DRY_RUN=0 NO_REPORT=0
 overrides=()
 while [ $# -gt 0 ]; do
   case "$1" in
-    -i|--input|--pod5|--bam|--fastq|--fasta) INPUT="${2:?}"; shift 2;;
+    -i|--input|--pod5|--bam|--fastq|--fasta|--xml|--xml-dir) INPUT="${2:?}"; shift 2;;
     -o|--outdir)    OUTDIR="${2:?}"; shift 2;;
     -n|--name)      NAME="${2:?}"; shift 2;;
     -c|--config)    CONFIG="${2:?}"; shift 2;;
     -t|--threads)   overrides+=("THREADS=${2:?}"); shift 2;;
     --kit|--kit-name) overrides+=("KIT_NAME=${2:?}"); shift 2;;
     --multiplexed)  case "${2:?}" in yes|no) overrides+=("MULTIPLEXED=$2");; *) die "--multiplexed takes yes or no";; esac; shift 2;;
+    --flat)         overrides+=("FLAT=1"); shift;;
+    --pool)         overrides+=("POOL=1"); shift;;
+    --include-fail-skip) overrides+=("INCLUDE_FAIL_SKIP=1"); shift;;
     --blast-db)     overrides+=("BLAST_DB=${2:?}"); shift 2;;
     --blast-threads) overrides+=("BLAST_THREADS=${2:?}"); shift 2;;
+    --blast-only)   overrides+=("BLAST_ONLY=1"); shift;;
     --min-q)        overrides+=("MIN_Q=${2:?}"); shift 2;;
     --min-len)      overrides+=("MIN_LEN=${2:?}"); shift 2;;
-    --best-q-percent) overrides+=("BEST_Q_PERCENT=${2:?}"); shift 2;;
+    --bestQ-percent) overrides+=("BEST_Q_PERCENT=${2:?}"); shift 2;;
     --longest-percent) overrides+=("LONGEST_PERCENT=${2:?}"); shift 2;;
     --random-percent) overrides+=("RANDOM_PERCENT=${2:?}"); shift 2;;
     --seed)         overrides+=("SUBSET_SEED=${2:?}"); shift 2;;
-    --all-reads)    ALL_READS=1; shift;;
+    --assign)       case "${2:?}" in readCount|alignedBases) overrides+=("MEGAN_ASSIGN=$2");; *) die "--assign takes readCount or alignedBases";; esac; shift 2;;
     --model)        overrides+=("DORADO_MODEL=${2:?}"); shift 2;;
     --keep-intermediate) overrides+=("KEEP_INTERMEDIATE=1"); shift;;
     --include-unclassified) overrides+=("INCLUDE_UNCLASSIFIED=1"); shift;;
+    --fasta-dir)    FASTA_DIR="${2:?}"; shift 2;;
     --set)          [[ "${2:-}" == *=* ]] || die "--set needs KEY=VALUE"; overrides+=("$2"); shift 2;;
+    --no-report)    NO_REPORT=1; shift;;
     --force)        overrides+=("FORCE=1"); shift;;
     --dry-run)      DRY_RUN=1; shift;;
-    -h|--help)      usage; exit 0;;
+    -h|--help)      if [ "$CMD" = workflow ]; then help_topic "$WF"; else help_topic "$CMD"; fi; exit 0;;
     SQK-*|VSK-*|PCB-*|EXP-*|FLO-*) die "unexpected '$1' - a kit name must follow --kit (e.g. --kit $1); the option before it takes no value, or --kit is missing";;
     *) die "unknown option: $1 (see: MEGANiseONT --help)";;
   esac
@@ -171,15 +124,27 @@ export DRY_RUN
 [ -z "$CONFIG" ] || [ -f "$CONFIG" ] || die "config file not found: $CONFIG"
 load_config
 for kv in "${overrides[@]+"${overrides[@]}"}"; do export "${kv%%=*}=${kv#*=}"; done
-if [ "$ALL_READS" = 1 ]; then export BEST_Q_PERCENT=100 LONGEST_PERCENT=100 RANDOM_PERCENT=100; fi
 set_defaults
+# the default subset: MEGANise blasts a random 10 % of the reads - unless the user chose a subset (even 100)
+case " $CHAIN " in
+  *" blast "*) if [ "$SUBSET_GIVEN" = 0 ]; then RANDOM_PERCENT=10; export RANDOM_PERCENT; fi;;
+esac
 setup_path
 
-# ---- check ---------------------------------------------------------------------
+# ---- check / report ---------------------------------------------------------------
 if [ "$CMD" = check ]; then run_checks "$CHAIN"; exit $?; fi
+if [ "$CMD" = report ]; then
+  [ -n "$OUTDIR" ] || die "report: give the output folder of the run:  MEGANiseONT report -o /path/to/results"
+  [ -d "$OUTDIR" ] || die "report: not a folder: $OUTDIR"
+  need_tool python3
+  exec python3 -I "$LIB/report.py" all --outdir "$(cd "$OUTDIR" && pwd)"
+fi
 
 # which reads are blasted: at most one subset may be chosen (fail now, not after hours of basecalling)
-case " $CHAIN " in *" meganise "*) validate_subset;; esac
+case " $CHAIN " in *" blast "*) validate_subset;; esac
+
+# ---- option checks that must fail early ---------------------------------------------------------
+[ "$FLAT" != 1 ] || [ "${CHAIN%% *}" != basecalling ] || die "--flat is not available for basecalling: every folder that holds .pod5 files is analysed on its own (use --flat from cleanreads on)"
 
 # ---- kit: is it a multiplexing (barcoding) kit? ----------------------------------------
 needs_kit=0; for m in $CHAIN; do case "$m" in basecalling|cleanreads) needs_kit=1;; esac; done
@@ -207,74 +172,141 @@ mkdir -p "$OUTDIR"; OUTDIR="$(cd "$OUTDIR" && pwd)"
 NAME_GIVEN=0; [ -z "$NAME" ] || NAME_GIVEN=1
 [ -n "$NAME" ] || NAME="$(basename "$OUTDIR")"
 NAME="${NAME// /_}"
-BASECALL_DIR="$OUTDIR/01_basecalling"; CLEAN_DIR="$OUTDIR/02_cleanreads"; MEGANISE_DIR="$OUTDIR/03_meganise"
+BASECALL_DIR="$OUTDIR/01_basecalling"; CLEAN_DIR="$OUTDIR/02_cleanreads"
+BLAST_DIR="$OUTDIR/03_MEGANise/blast_xml"; MEGAN_OUT="$OUTDIR/03_MEGANise"
 
 if [ -n "$INPUT" ]; then
   [ -e "$INPUT" ] || is_dry || die "input not found: $INPUT"
   if [ -e "$INPUT" ]; then INPUT="$(cd "$(dirname "$INPUT")" && pwd)/$(basename "$INPUT")"; fi
 fi
+if [ -n "$FASTA_DIR" ]; then
+  [ -d "$FASTA_DIR" ] || is_dry || die "FASTA folder not found: $FASTA_DIR"
+  FASTA_DIR="$(cd "$FASTA_DIR" 2>/dev/null && pwd || echo "$FASTA_DIR")"
+fi
 
-# ---- nested pod5 folders: one analysis per folder that holds .pod5 files ------------------------------
-# folders (at any depth, below the given one) that directly contain .pod5 files; MinKNOW's *_fail / *_skip folders and hidden folders are left out
-find_pod5_units() {
-  local root="$1" d
-  local -a prune=( -name '.*' ); [ "${POD5_INCLUDE_FAIL_SKIP:-0}" = 1 ] || prune+=( -o -name '*_fail' -o -name '*_skip' )
-  { printf '%s\n' "$root"; find "$root" -mindepth 1 \( "${prune[@]}" \) -prune -o -type d -print; } | LC_ALL=C sort | while IFS= read -r d; do
-    [ -n "$(find "$d" -maxdepth 1 -type f -name '*.pod5' -print -quit)" ] && printf '%s\n' "$d"
-  done
-  return 0
-}
+# --blast-only inside a workflow: the chain stops after the BLAST XML
+if [ "$CMD" = workflow ] && [ "${BLAST_ONLY:-0}" = 1 ]; then
+  case " $CHAIN " in *" MEGANise "*) CHAIN="${CHAIN% MEGANise}"; log "--blast-only: the workflow stops after the BLAST XML files";; *) die "--blast-only only applies to workflows that contain MEGANise";; esac
+fi
+# ---- the module MEGANise: BLAST + import for FASTA/FASTQ input, import only for BLAST XML input ---------------
+if [ "$CMD" = MEGANise ]; then
+  _has_seq=0; _has_xml=0
+  if [ -n "$INPUT" ] && [ -f "$INPUT" ]; then
+    case "$INPUT" in *.xml|*.xml.gz) _has_xml=1;; *) _has_seq=1;; esac
+  elif [ -n "$INPUT" ] && [ -d "$INPUT" ]; then
+    [ -z "$(find "$INPUT" -type f \( -name '*.fasta' -o -name '*.fa' -o -name '*.fna' -o -name '*.fastq' -o -name '*.fq' -o -name '*.fasta.gz' -o -name '*.fa.gz' -o -name '*.fna.gz' -o -name '*.fastq.gz' -o -name '*.fq.gz' \) -print -quit 2>/dev/null)" ] || _has_seq=1
+    [ -z "$(find "$INPUT" -type f -name '*.xml' -print -quit 2>/dev/null)" ] || _has_xml=1
+  else _has_seq=1; fi
+  if [ "$_has_xml" = 1 ] && [ "$_has_seq" = 0 ]; then
+    CHAIN="MEGANise"; log "MEGANise: the input holds BLAST XML files - the BLAST search is skipped, only the MEGAN import runs"
+  elif [ "$_has_xml" = 1 ] && [ "$_has_seq" = 1 ] && [ -z "$FASTA_DIR" ]; then
+    die "MEGANise: the input folder holds both BLAST XML and FASTA/FASTQ files - give only one kind (or use --fasta-dir with the XML folder as -i)"
+  fi
+  if [ "${BLAST_ONLY:-0}" = 1 ]; then
+    [ "$CHAIN" != MEGANise ] || die "--blast-only needs FASTA/FASTQ input (this input holds BLAST XML files)"
+    CHAIN="blast"
+  fi
+fi
+
+# ---- nested input folders: one analysis per folder that holds the first module's input files ---------------------
+FIRST="${CHAIN%% *}"
+case "$FIRST" in basecalling) UKIND=pod5;; cleanreads) UKIND=reads;; blast) UKIND=seqs;; MEGANise) UKIND=xml;; esac
+export NO_SUBDIRS=0 FOLDER_AS_SAMPLE="${FOLDER_AS_SAMPLE:-0}"
+find_units_note() { case "$UKIND" in pod5) echo ".pod5";; reads) echo "BAM/FASTQ";; seqs) echo "FASTA/FASTQ";; xml) echo "BLAST XML";; esac; }
+
 write_unit_map() {   # uses UNITS, UNIT_OUT, UNIT_NAME, UNIT_STATUS
-  local i; { printf 'output_folder\tinput_folder\tpod5_files\tname\tstatus\n'
+  local i n; { printf 'output_folder\tinput_folder\tinput_files\tname\tstatus\n'
     for i in "${!UNITS[@]}"; do
-      printf '%s\t%s\t%s\t%s\t%s\n' "${UNIT_OUT[$i]#"$OUTDIR"/}" "${UNITS[$i]}" "$(find "${UNITS[$i]}" -maxdepth 1 -type f -name '*.pod5' | wc -l)" "${UNIT_NAME[$i]}" "${UNIT_STATUS[$i]:-pending}"
+      case "$UKIND" in pod5) n="$(find "${UNITS[$i]}" -maxdepth 1 -type f -name '*.pod5' | wc -l)";; *) n="$(find "${UNITS[$i]}" -maxdepth 1 -type f | wc -l)";; esac
+      printf '%s\t%s\t%s\t%s\t%s\n' "${UNIT_OUT[$i]#"$OUTDIR"/}" "${UNITS[$i]}" "$n" "${UNIT_NAME[$i]}" "${UNIT_STATUS[$i]:-pending}"
     done; } > "$OUTDIR/unit_map.tsv"
 }
 
-if [ "${MEGANISEONT_UNIT:-0}" != 1 ] && [ "${CHAIN%% *}" = basecalling ] && [ -n "$INPUT" ] && [ -d "$INPUT" ]; then
-  mapfile -t UNITS < <(find_pod5_units "$INPUT")
-  [ "${#UNITS[@]}" -gt 0 ] || die "no .pod5 files found in $INPUT or in any folder below it"
-  if [ "${#UNITS[@]}" = 1 ]; then
-    # a single pod5 folder: results go straight into OUTDIR, as always
-    [ "${UNITS[0]}" = "$INPUT" ] || log "pod5 files found in: ${UNITS[0]}"
-    INPUT="${UNITS[0]}"
+if [ "${ONTANALYZER_UNIT:-0}" = 1 ]; then
+  [ ! -d "${INPUT:-/nonexistent}" ] || NO_SUBDIRS=1
+elif [ -n "$INPUT" ] && [ -d "$INPUT" ]; then
+  if [ "$FLAT" = 1 ]; then
+    log "--flat: the input folder is processed as ONE run (sub-folders are not split into separate analyses)"
   else
-    if ! is_dry; then run_checks "$CHAIN" >/dev/null || { run_checks "$CHAIN"; echo; echo "Fix the items above, then rerun."; exit 1; }; fi
-    top="$(basename "$INPUT")"
-    for u in "${UNITS[@]}"; do [ "${u#"$INPUT"/}" != "$top" ] || top="${top}_top"; done
-    UNIT_OUT=(); UNIT_NAME=(); UNIT_STATUS=()
-    for i in "${!UNITS[@]}"; do
-      if [ "${UNITS[$i]}" = "$INPUT" ]; then rel="$top"; else rel="${UNITS[$i]#"$INPUT"/}"; fi
-      UNIT_OUT[$i]="$OUTDIR/$rel"
-      nm="$(printf '%s' "$rel" | tr '/' '_' | tr -c 'A-Za-z0-9._\n-' '_')"
-      [ "$NAME_GIVEN" = 1 ] && nm="${NAME}_$nm"
-      UNIT_NAME[$i]="$nm"
-    done
-    log "found ${#UNITS[@]} folders with pod5 files below $INPUT - each is analysed on its own; results in $OUTDIR/<folder path>/"
-    write_unit_map
-    nfail=0
-    for i in "${!UNITS[@]}"; do
-      log "=== folder $((i+1))/${#UNITS[@]}: ${UNITS[$i]}  ->  ${UNIT_OUT[$i]} ==="
-      cargs=( "${WF:-$CMD}" -i "${UNITS[$i]}" -o "${UNIT_OUT[$i]}" -n "${UNIT_NAME[$i]}" )
-      [ -z "$CONFIG" ] || cargs+=( -c "$CONFIG" )
-      for kv in "${overrides[@]+"${overrides[@]}"}"; do cargs+=( --set "$kv" ); done
-      cargs+=( --kit "$KIT_NAME" --multiplexed "$MULTIPLEXED" )
-      [ "$ALL_READS" = 0 ] || cargs+=( --all-reads )
-      [ "$DRY_RUN" = 0 ] || cargs+=( --dry-run )
-      if MEGANISEONT_UNIT=1 bash "$SELF" "${cargs[@]}"; then UNIT_STATUS[$i]=ok; else UNIT_STATUS[$i]=FAILED; nfail=$((nfail+1)); warn "folder FAILED: ${UNITS[$i]} (the other folders continue; rerun the same command to resume)"; fi
+    # the output folder is not searched for input (when it lies inside the input folder) - unless the input is itself inside it
+    case "$INPUT/" in "$OUTDIR"/*) UNIT_EXCLUDE="";; *) UNIT_EXCLUDE="$OUTDIR";; esac; export UNIT_EXCLUDE
+    mapfile -t UNITS < <(find_units "$INPUT" "$UKIND")
+    [ "${#UNITS[@]}" -gt 0 ] || die "no $(find_units_note) files found in $INPUT or in any folder below it (use --flat if the files are meant to be read from the folder itself in another way)"
+    if [ "${#UNITS[@]}" = 1 ]; then
+      # a single folder with input files (even deep inside): the results go straight into OUTDIR, as for a plain folder
+      [ "${UNITS[0]}" = "$INPUT" ] || { log "$(find_units_note) files found in: ${UNITS[0]}"; [ "$UKIND" != reads ] || FOLDER_AS_SAMPLE=1; }
+      INPUT="${UNITS[0]}"; NO_SUBDIRS=1
+    else
+      is_dry || { run_checks "$CHAIN" >/dev/null || { run_checks "$CHAIN"; echo; echo "Fix the items above, then rerun."; exit 1; }; }
+      top="$(basename "$INPUT")"
+      for u in "${UNITS[@]}"; do [ "$(unit_rel_clean "${u#"$INPUT"/}")" != "$top" ] || top="${top}_top"; done
+      declare -A _relseen=(); UNIT_OUT=(); UNIT_NAME=(); UNIT_STATUS=(); UNIT_SUB=()
+      for i in "${!UNITS[@]}"; do
+        u="${UNITS[$i]}"
+        if [ "$u" = "$INPUT" ]; then rel="$top"; UNIT_SUB[$i]=0; else rel="$(unit_rel_clean "${u#"$INPUT"/}")"; UNIT_SUB[$i]=1; [ -n "$rel" ] || rel="${u#"$INPUT"/}"; fi
+        [ -z "${_relseen[$rel]:-}" ] || rel="${u#"$INPUT"/}"          # two folders reduce to the same name: keep the full path
+        _relseen[$rel]=1
+        UNIT_OUT[$i]="$OUTDIR/$rel"
+        nm="$(printf '%s' "$rel" | tr '/' '_' | tr -c 'A-Za-z0-9._\n-' '_')"
+        [ "$NAME_GIVEN" = 1 ] && nm="${NAME}_$nm"
+        UNIT_NAME[$i]="$nm"
+      done
+      log "found ${#UNITS[@]} folders with $(find_units_note) files below $INPUT - each is analysed on its own; results in $OUTDIR/<folder path>/"
       write_unit_map
-    done
-    log "ALL FOLDERS DONE: $(( ${#UNITS[@]} - nfail )) ok, $nfail failed. Map of output folders -> input folders: $OUTDIR/unit_map.tsv"
-    [ "$nfail" = 0 ] || exit 1
-    exit 0
+      # the arguments for every folder: everything the user gave except -i / -o / -n
+      PASS_ARGS=(); _skip=0
+      for _a in "${REST_ARGS[@]+"${REST_ARGS[@]}"}"; do
+        if [ "$_skip" = 1 ]; then _skip=0; continue; fi
+        case "$_a" in -i|--input|--pod5|--bam|--fastq|--fasta|--xml|--xml-dir|-o|--outdir|-n|--name) _skip=1;; *) PASS_ARGS+=("$_a");; esac
+      done
+      [ "$needs_kit" = 0 ] || PASS_ARGS+=(--multiplexed "$MULTIPLEXED")
+      nfail=0
+      for i in "${!UNITS[@]}"; do
+        log "=== folder $((i+1))/${#UNITS[@]}: ${UNITS[$i]}  ->  ${UNIT_OUT[$i]} ==="
+        if ONTANALYZER_UNIT=1 NO_SUBDIRS=1 FOLDER_AS_SAMPLE="$([ "$UKIND" = reads ] && echo "${UNIT_SUB[$i]}" || echo 0)" \
+             bash "$SELF" "${WF:-$CMD}" "${PASS_ARGS[@]+"${PASS_ARGS[@]}"}" -i "${UNITS[$i]}" -o "${UNIT_OUT[$i]}" -n "${UNIT_NAME[$i]}"; then UNIT_STATUS[$i]=ok
+        else UNIT_STATUS[$i]=FAILED; nfail=$((nfail+1)); warn "folder FAILED: ${UNITS[$i]} (the other folders continue; rerun the same command to resume)"; fi
+        write_unit_map
+      done
+      log "ALL FOLDERS DONE: $(( ${#UNITS[@]} - nfail )) ok, $nfail failed. Map of result folders -> input folders: $OUTDIR/unit_map.tsv"
+      if ! is_dry && [ "$NO_REPORT" = 0 ]; then
+        python3 -I "$LIB/report.py" combined --outdir "$OUTDIR" || warn "could not write the combined report"
+        log "  combined statistics / report: $OUTDIR/combined_read_statistics.tsv, $OUTDIR/combined_report.html"
+      fi
+      [ "$nfail" = 0 ] || exit 1
+      exit 0
+    fi
   fi
 fi
 LOGDIR="$OUTDIR/logs"; mkdir -p "$LOGDIR"
 [ -z "$INPUT" ] || is_dry || printf '%s\n' "$INPUT" > "$OUTDIR/input_path.txt"
+export NO_SUBDIRS FOLDER_AS_SAMPLE
+[ "$POOL" != 1 ] || export CLEAN_POOL=1
 
 # cleanreads writes all reads as FASTA and FASTQ. The best-quality subset needs the quality values -> FASTQ.
 clean_reads_for_blast() {
   if awk -v x="$BEST_Q_PERCENT" 'BEGIN{exit !(x<100)}'; then printf '%s' "$CLEAN_DIR/fastq"; else printf '%s' "$CLEAN_DIR/fasta"; fi
+}
+
+# --pool for the BLAST step of MEGANise / TrEase: all reads files of the input folder (with --flat: of all folders) become ONE file
+pool_reads() {  # pool_reads <folder>  -> path of the merged file
+  local d="$1" f ext="" first="" pooled out; local -a files=()
+  if [ "$FLAT" = 1 ]; then mapfile -t files < <(list_reads_recursive "$d")
+  else mapfile -t files < <(find "$d" -maxdepth 1 -type f \( -name '*.fasta' -o -name '*.fa' -o -name '*.fna' -o -name '*.fastq' -o -name '*.fq' -o -name '*.fasta.gz' -o -name '*.fa.gz' -o -name '*.fna.gz' -o -name '*.fastq.gz' -o -name '*.fq.gz' \) | LC_ALL=C sort); fi
+  [ "${#files[@]}" -gt 0 ] || die "--pool: no FASTA/FASTQ files in $d"
+  for f in "${files[@]}"; do
+    case "${f%.gz}" in *.fastq|*.fq) k=fastq;; *) k=fasta;; esac
+    [ -z "$ext" ] || [ "$ext" = "$k" ] || die "--pool: the folder mixes FASTA and FASTQ files; keep one kind"
+    ext="$k"
+  done
+  pooled="$OUTDIR/00_pooled"; out="$pooled/$NAME.$ext"
+  if is_dry; then printf '%s' "$out"; return 0; fi
+  mkdir -p "$pooled"
+  if [ ! -s "$out" ] || [ "$FORCE" = 1 ]; then
+    log "--pool: merging ${#files[@]} file(s) into $out"
+    gzip -dcf "${files[@]}" > "$out.part" && mv "$out.part" "$out"
+  fi
+  printf '%s' "$out"
 }
 
 # What does <module> read?  $1=module  $2=previous module in this run ("" = first)
@@ -285,20 +317,25 @@ resolve_input() {
     case "$m:$prev" in
       cleanreads:basecalling)  v="$BASECALL_DIR/duplex";;
       cleanreads:)             [ -d "$BASECALL_DIR/duplex" ] && v="$BASECALL_DIR/duplex";;
-      meganise:cleanreads)     v="$(clean_reads_for_blast)";;
-      meganise:)               v="$(clean_reads_for_blast)"; [ -d "$v" ] || v="";;
+      blast:cleanreads) v="$(clean_reads_for_blast)";;
+      blast:)   v="$(clean_reads_for_blast)"; [ -d "$v" ] || v="";;
+      MEGANise:blast)      v="$BLAST_DIR";;
+      MEGANise:)               [ -d "$BLAST_DIR" ] && v="$BLAST_DIR";;
     esac
   fi
   if [ -z "$v" ]; then
     case "$m" in
       basecalling) die "basecalling needs the pod5 folder: -i /path/to/pod5";;
       cleanreads)  die "cleanreads needs duplex BAM/FASTQ files: -i /path  (nothing found in $BASECALL_DIR/duplex)";;
-      meganise)    die "meganise needs FASTA/FASTQ reads: -i /path  (nothing found in $CLEAN_DIR)";;
+      blast)   die "MEGANise needs FASTA/FASTQ files (or BLAST XML files): -i /path  (nothing found in $CLEAN_DIR)";;
       *)           die "$m: no input - give -i";;
     esac
   fi
   # only the first module's input must exist now; later ones are produced during the run
   if ! is_dry && [ -z "$prev" ]; then check_input "$m" "$v"; fi
+  if [ -z "$prev" ] && [ "$POOL" = 1 ] && [ -d "$v" ]; then
+    case "$m" in blast) v="$(pool_reads "$v")";; MEGANise) warn "--pool has no meaning for the MEGAN import of BLAST XML files (they stay separate) - ignored";; esac
+  fi
   printf '%s' "$v"
 }
 check_input() {
@@ -309,19 +346,31 @@ check_input() {
 
 downstream() {
   case "$1" in
-    basecalling) echo "cleanreads meganise";;
-    cleanreads)  echo "meganise";;
+    basecalling) echo "cleanreads blast MEGANise";;
+    cleanreads)  echo "blast MEGANise";;
+    blast)   echo "MEGANise";;
     *) echo "";;
   esac
 }
 
 run_module() {  # run_module <module> <input>
   local m="$1" in="$2" marker="$OUTDIR/.done_$1" script="$LIB/$1.sh" c
-  export NAME BASECALL_DIR CLEAN_DIR MEGANISE_DIR
+  export NAME FASTA_DIR BASECALL_DIR CLEAN_DIR BLAST_DIR MEGAN_OUT OUTDIR
   case "$m" in
     basecalling) export POD5_DIR="$in";;
     cleanreads)  export CLEAN_IN="$in";;
-    meganise)    export MEGANISE_IN="$in";;
+    blast)   export BLAST_IN="$in";;
+    MEGANise)    export XML_DIR="$in"
+                 if [ -z "$FASTA_DIR" ]; then
+                   if [ "$in" = "$BLAST_DIR" ] || [ "$CMD" = workflow ]; then
+                     # the query FASTA files that blast really blasted (all reads, or the chosen subset)
+                     if [ -d "$BLAST_DIR/fasta" ]; then FASTA_DIR="$BLAST_DIR/fasta"
+                     elif [ -d "$CLEAN_DIR/fasta" ]; then FASTA_DIR="$CLEAN_DIR/fasta"
+                     else FASTA_DIR="$in"; fi
+                   elif [ -d "$in" ]; then FASTA_DIR="$in"
+                   else FASTA_DIR="$(dirname "$in")"; fi
+                   export FASTA_DIR
+                 fi;;
   esac
   if is_dry; then echo "--- $m ---" >&2; bash "$script"; return; fi
   if [ "$CMD" = workflow ] && [ -f "$marker" ] && [ "${FORCE:-0}" != 1 ]; then
@@ -335,7 +384,7 @@ run_module() {  # run_module <module> <input>
 }
 
 log "MEGANiseONT $VERSION | ${WF:-$CMD} | run: $NAME | output: $OUTDIR | config: ${CONFIG_USED:-none}"
-export THREADS FORCE
+export THREADS FORCE OUTDIR
 
 if ! is_dry; then
   run_checks "$CHAIN" >/dev/null || { run_checks "$CHAIN"; echo; echo "Fix the items above, then rerun."; exit 1; }
@@ -348,9 +397,18 @@ for m in $CHAIN; do
   INPUT_OF[$m]="$(resolve_input "$m" "$prev")"
   prev="$m"
 done
+if ! is_dry; then write_run_info "$CHAIN" "${WF:-$CMD}"; fi
 for m in $CHAIN; do
   run_module "$m" "${INPUT_OF[$m]}"
 done
 
 if [ "$CMD" = workflow ]; then log "WORKFLOW DONE ($WF). Results in $OUTDIR"; else log "$CMD finished. Results in $OUTDIR"; fi
-case " $CHAIN " in *" meganise "*) log "  .rma6 + <sample>.summary.txt + acc2taxid.tsv + summary CSV: $MEGANISE_DIR   (BLAST XML: $MEGANISE_DIR/blast_xml)";; esac
+case " $CHAIN " in *" MEGANise "*) log "  .rma6 files + summary CSV: $MEGAN_OUT";; esac
+
+# ---- software versions + report ------------------------------------------------------------------
+if ! is_dry && [ "$NO_REPORT" = 0 ]; then
+  write_versions "$CHAIN" > "$LOGDIR/software_versions.tsv" || warn "could not collect the software versions"
+  if python3 -I "$LIB/report.py" unit --outdir "$OUTDIR"; then
+    log "  read statistics + report: $OUTDIR/read_statistics.tsv, $OUTDIR/MEGANiseONT_report.html"
+  else warn "the report could not be written (the results above are fine); retry later with: MEGANiseONT report -o $OUTDIR"; fi
+fi
