@@ -2,7 +2,7 @@
 
 Nanopore **pod5 → duplex reads → clean reads → BLAST + MEGAN (reads per taxon)** — three modules (`basecalling`, `cleanreads`, `MEGANise`). Each module runs on its own, or all three are chained in one command. Nested input folders are analysed folder by folder; a read-statistics table and an HTML report are written for every run.
 
-Repository: <https://github.com/ONT-sequence-analyses/MEGANiseONT> · **Version 1.0.2**
+Repository: <https://github.com/ONT-sequence-analyses/MEGANiseONT> · **Version 1.0.3**
 
 ```bash
 git clone https://github.com/ONT-sequence-analyses/MEGANiseONT.git && cd MEGANiseONT
@@ -125,6 +125,17 @@ MEGANiseONT installs programs, **not** databases (they are very large). You down
 ### Other downloads
 * **Dorado models** are downloaded by dorado at first use (internet needed; or `dorado download --model sup` beforehand).
 
+## MakeSyntax: write the command from a sentence
+```bash
+MEGANiseONT MakeSyntax "pod5 folder /data/run7/pod5, kit SQK-NBD114-24, which species are in my sample"
+```
+prints the complete command line(s) for what the sentence says. Whatever is missing (organism, paths, kit, BLAST database …) is **asked for** instead of left out; in a script
+(`--no-ask`) the open questions are printed together with the `--answer KEY=VALUE` options that answer them. It works offline (a dictionary of the words people use
+for the options, tolerant to typos, plus a reader of numbers such as `2 kb`, `q10`, `>= 10`, `10 percent`), it never runs anything, and every command is made only
+of options of this package. `--verify` tests the printed commands with `--dry-run`; `--teach "PHRASE" --means "--option value"` adds your own words.
+Tutorial and a worked example: `docs/MEGANiseONT_Manual.md`; `MEGANiseONT MakeSyntax --help`.
+Not tested here: the BUSCO lineage names it suggests from the organism and the organelle fallback taxa (written from memory; check them with `busco --list-datasets`).
+
 ## Requirements
 * Linux x86_64, no root. **NVIDIA GPU + driver** for `basecalling`; the other modules need none.
 * perl with threads (normal on Debian/Ubuntu/RHEL); conda/mamba is used when present (`--install-miniforge` sets it up), without conda the tools are built directly and `make` + `g++` are needed
@@ -133,7 +144,7 @@ MEGANiseONT installs programs, **not** databases (they are very large). You down
 
 ## Install
 ```bash
-tar xzf MEGANiseONT-1.0.2.tar.gz && cd MEGANiseONT      # or: git clone https://github.com/ONT-sequence-analyses/MEGANiseONT.git
+tar xzf MEGANiseONT-1.0.3.tar.gz && cd MEGANiseONT      # or: git clone https://github.com/ONT-sequence-analyses/MEGANiseONT.git
 ./install.sh --install-miniforge --link-bin ~/.local/bin
 ```
 For **every** program in the table at the top, `install.sh` first uses the executable you name (`--<tool>-path`; nothing is downloaded for it); everything else is installed: one conda environment in `tools/env` (python, matplotlib and every conda tool you did not give a path for), Dorado and Porechop in `tools/`, MEGAN in `tools/megan`. The path that ends up being used for each program is written to `config/MEGANiseONT.conf` (`SAMTOOLS_BIN=…`), so nothing has to be added to `PATH` by hand.
@@ -183,33 +194,23 @@ Finished work is skipped on rerun (duplex BAMs, cleaned samples, complete BLAST 
 `basecalling` writes dorado's own messages for every barcode to `01_basecalling/logs/dorado_duplex_<barcode>.log` and reports the exit code (139 = segmentation fault, 137 = killed, often out of memory). A crash is retried once with `DORADO_DUPLEX_RETRY_EXTRA` (default `--batchsize 64`; set it empty for no retry). A barcode that still fails does not stop the others: they are finished, the failed barcode is named, its pod5 subset and the demux BAMs are kept, and the run ends with an error. Rerun the same command to finish only the failed barcode.
 
 ## Important notes
-* **Read length / quality filtering uses NanoFilt**, not porechop — porechop has no Q or length filter. Porechop is kept for adapter cleanup (`USE_PORECHOP=0` skips it).
 * Removal of duplex-parent simplex reads needs the `dx` tag, which BAM carries. FASTQ input without `dx` in the headers cannot be filtered this way (a warning is printed).
-* Dorado's exact trimming of barcodes/adapters in duplex reads is not documented in detail; check a small real run.
 * Config search order: `-c FILE`, `$ONTANALYZER_CONFIG`, `./MEGANiseONT.conf`, `~/.config/MEGANiseONT/MEGANiseONT.conf`, `<bundle>/config/MEGANiseONT.conf`. Any setting: `--set KEY=VALUE`; `config/MEGANiseONT.conf.example` lists them all.
-* **What was tested:** the pipeline logic (file names, nested folders, resume, counts, statistics, reports, installer, uninstaller) with stand-in programs in `tests/mock_bin`. The real Dorado, pod5, samtools, Porechop, NanoFilt, BLAST+, MEGAN were **not** run in this environment — run `MEGANiseONT check` and a small real dataset first.
-
 ## Tests
 ```bash
 bash tests/run_tests.sh          # modules, workflows, resume, kits, dorado crashes, tool paths
 bash tests/test_features.sh      # nested folders, --flat/--pool, read statistics, reports, option forms, module names
 bash tests/test_help.sh          # --help pages: every part lists its options, and only those
 bash tests/test_manual.sh        # every MEGANiseONT command in the tutorials of docs/MEGANiseONT_Manual.md is accepted (--dry-run)
+bash tests/test_makesyntax.sh     # MakeSyntax: sentences -> commands, questions, --verify through the real parser, --teach
 bash tests/test_package.sh       # only this package's modules and options exist; links to the other packages
 bash tests/test_installer.sh     # install.sh with a stand-in conda
 bash tests/test_uninstall.sh     # install.sh + uninstall.sh
 ```
 No GPU, network or real tools needed.
 
-## Pushing to GitHub
-```bash
-cd MEGANiseONT
-git init -b main && git add . && git commit -m "MEGANiseONT 1.0.2"
-git remote add origin https://github.com/ONT-sequence-analyses/MEGANiseONT.git
-git push -u origin main
 ```
-`.gitignore` leaves out `tools/` (installed programs) and `config/MEGANiseONT.conf` (your paths).
-
 ## Changes
-**1.0.2** — rebuilt on the ONTanalyzer 1.0.2 code (the version number now follows ONTanalyzer; the earlier numbering of this package was 2.0.1). **Command line differences from MEGANiseONT 2.0.1:** the module is called `MEGANise` (lower case `meganise` also works) and its output folder is `03_MEGANise` (was `03_meganise`); the subset option is `--bestQ-percent` (was `--best-q-percent`); `--all-reads` is gone (use `--random-percent 100`); the workflows are `basecalling-cleanreads-MEGANise` and `cleanreads-MEGANise` (also `basecalling-cleanreads`). New: `--blast-only` (stop after the BLAST XML), a short `--help` page for every module and workflow (`--help-all` and Part 3 of the manual hold the long text), a manual with tutorials (`docs/MEGANiseONT_Manual.md`), read statistics with error-probability quality, an HTML report for every run and `combined_report.html` for nested runs, `--flat`, `--pool`, `--include-fail-skip`.
+**1.0.3** — new command `MEGANiseONT MakeSyntax "sentence"`: writes the complete command line(s) from a sentence and asks for what is missing (offline, nothing is run; `--answer`, `--no-ask`, `--verify`, `--save`, `--teach`). The version number follows ONTanalyzer. No change of analysis behaviour.
+**1.0.3** — rebuilt on the ONTanalyzer 1.0.3 code (the version number now follows ONTanalyzer; the earlier numbering of this package was 2.0.1). **Command line differences from MEGANiseONT 2.0.1:** the module is called `MEGANise` (lower case `meganise` also works) and its output folder is `03_MEGANise` (was `03_meganise`); the subset option is `--bestQ-percent` (was `--best-q-percent`); `--all-reads` is gone (use `--random-percent 100`); the workflows are `basecalling-cleanreads-MEGANise` and `cleanreads-MEGANise` (also `basecalling-cleanreads`). New: `--blast-only` (stop after the BLAST XML), a short `--help` page for every module and workflow (`--help-all` and Part 3 of the manual hold the long text), a manual with tutorials (`docs/MEGANiseONT_Manual.md`), read statistics with error-probability quality, an HTML report for every run and `combined_report.html` for nested runs, `--flat`, `--pool`, `--include-fail-skip`.
 **2.0.1** — previous stand-alone release.

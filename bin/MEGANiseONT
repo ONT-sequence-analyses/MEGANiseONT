@@ -27,7 +27,7 @@ canon() {
   case "${1,,}" in
     basecalling) echo basecalling;; cleanreads) echo cleanreads;; meganise) echo MEGANise;;
     all|meganiseont|"${W_FULL,,}") echo "$W_FULL";; "${W_CLEAN,,}") echo "$W_CLEAN";; "${W_BC,,}") echo "$W_BC";;
-    check|report|workflows|workflow|version|--version|help|-h|--help|--help-all|help-all) echo "${1,,}";;
+    check|report|workflows|workflow|makesyntax|version|--version|help|-h|--help|--help-all|help-all) echo "${1,,}";;
     *) echo "";;
   esac
 }
@@ -39,6 +39,13 @@ workflow_chain() {
     *) echo "";;
   esac
 }
+
+# MakeSyntax: write the command line(s) from a sentence (lib/makesyntax.py; offline, prints commands only)
+if [ $# -ge 1 ]; then
+  case "${1,,}" in
+    makesyntax) shift; exec python3 -I "$ONTANALYZER_HOME/lib/makesyntax.py" --prog "MEGANiseONT" --home "$ONTANALYZER_HOME" -- "$@";;
+  esac
+fi
 
 # --option=value  ->  --option value
 _args=()
